@@ -65,6 +65,8 @@ class JobEvents:
         self._subscribers: dict[int, set[asyncio.Queue[Event | None]]] = {}
         self._closed = False
 
+    # Committed writes and subscriptions
+
     async def commit(
         self, operation: Callable[[], Awaitable[_T]], project: Callable[[_T], Event | None],
     ) -> _T:
@@ -108,6 +110,8 @@ class JobEvents:
                 self._subscribers.setdefault(job_id, set()).add(queue)
             return JobEventResponse(self, snapshot, queue)
 
+    # Subscription cleanup
+
     def close(self) -> None:
         """End streams still open after the dispatcher has shut down."""
         self._closed = True
@@ -122,6 +126,8 @@ class JobEvents:
             listeners.discard(queue)
             if not listeners:
                 del self._subscribers[job_id]
+
+    # Subscriber queue helpers
 
     def _publish(self, event: Event) -> None:
         for queue in tuple(self._subscribers.get(event.job_id, ())):

@@ -80,6 +80,8 @@ class PromptServer:
         self._agents: dict[str, AgentFactory] = {}
         self._routes: dict[tuple[str, str], _Route] = {}
 
+    # Agent and route registration
+
     def agent(self, name: str, factory: AgentFactory) -> Self:
         """Register an agent to be constructed once per startup."""
         if not name or name != name.strip():
@@ -95,20 +97,22 @@ class PromptServer:
     def POST(self, path: str, handler: RouteHandler, **options: object) -> Self:
         return self._route("POST", path, handler, options)
 
-    def DELETE(self, path: str, handler: RouteHandler, **options: object) -> Self:
-        return self._route("DELETE", path, handler, options)
-
     def PUT(self, path: str, handler: RouteHandler, **options: object) -> Self:
         return self._route("PUT", path, handler, options)
 
     def PATCH(self, path: str, handler: RouteHandler, **options: object) -> Self:
         return self._route("PATCH", path, handler, options)
 
+    def DELETE(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        return self._route("DELETE", path, handler, options)
+
     def HEAD(self, path: str, handler: RouteHandler, **options: object) -> Self:
         return self._route("HEAD", path, handler, options)
 
     def OPTIONS(self, path: str, handler: RouteHandler, **options: object) -> Self:
         return self._route("OPTIONS", path, handler, options)
+
+    # Application lifecycle
 
     def build(self) -> FastAPI:
         """Create a FastAPI app without opening a listening socket."""
@@ -168,6 +172,8 @@ class PromptServer:
             self.build(), host=self._settings.host, port=self._settings.port, workers=1,
             timeout_graceful_shutdown=1,
         )
+
+    # Internal setup
 
     async def _open_store(self, resources: AsyncExitStack) -> PromptStore:
         if self._store_factory is not None:

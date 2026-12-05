@@ -51,6 +51,8 @@ class SQLitePromptStore(PromptStore):
         self._connection: sqlite3.Connection | None = None
         self._lock = asyncio.Lock()
 
+    # Connection lifecycle and startup recovery
+
     async def __aenter__(self) -> Self:
         async with self._lock:
             if self._connection is not None:
@@ -80,6 +82,8 @@ class SQLitePromptStore(PromptStore):
             )
 
         await self._run(recover, write=True)
+
+    # Job creation and lookup
 
     async def create(self, prompt: str, *, agent: str) -> Job:
         def create_job(db: sqlite3.Connection) -> Job:
@@ -129,6 +133,8 @@ class SQLitePromptStore(PromptStore):
 
         return await self._run(read_page)
 
+    # Claims and attempt writes
+
     async def claim_next(self) -> Job | None:
         def claim(db: sqlite3.Connection) -> Job | None:
             row = db.execute(
@@ -173,6 +179,8 @@ class SQLitePromptStore(PromptStore):
 
         return await self._run(finish_attempt, write=True)
 
+    # Cancellation and retry
+
     async def cancel_pending(self, job_id: int) -> Job:
         def cancel(db: sqlite3.Connection) -> Job:
             job = _require(db, job_id)
@@ -197,6 +205,8 @@ class SQLitePromptStore(PromptStore):
             return _require(db, job.id)
 
         return await self._run(retry, write=True)
+
+    # Connection and transaction helpers
 
     def _connect(self) -> None:
         try:

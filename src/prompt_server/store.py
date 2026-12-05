@@ -105,6 +105,8 @@ class MemoryPromptStore(PromptStore):
         self._ids = count(1)
         self._attempts = count(1)
 
+    # Job creation and lookup
+
     async def create(self, prompt: str, *, agent: str) -> Job:
         async with self._lock:
             job = Job(
@@ -137,6 +139,8 @@ class MemoryPromptStore(PromptStore):
                     return JobPage(tuple(items), items[-1].id)
                 items.append(job)
             return JobPage(tuple(items), None)
+
+    # Claims and attempt writes
 
     async def claim_next(self) -> Job | None:
         async with self._lock:
@@ -178,6 +182,8 @@ class MemoryPromptStore(PromptStore):
             )
             return True
 
+    # Cancellation and retry
+
     async def cancel_pending(self, job_id: int) -> Job:
         async with self._lock:
             job = self._require(job_id)
@@ -200,6 +206,8 @@ class MemoryPromptStore(PromptStore):
             self._jobs[job_id] = pending
             self._pending.append(job_id)
             return pending
+
+    # Lookup guards
 
     def _active(self, job_id: int, attempt: int) -> Job | None:
         job = self._jobs.get(job_id)

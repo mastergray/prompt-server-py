@@ -25,6 +25,8 @@ class Jobs:
         self._events = events
         self._accepting = True
 
+    # Startup and shutdown
+
     def stop_accepting(self) -> None:
         self._accepting = False
 
@@ -44,6 +46,8 @@ class Jobs:
         if missing:
             names = ", ".join(repr(name) for name in sorted(missing))
             raise ConfigurationError(f"Pending jobs reference unregistered agents: {names}.")
+
+    # Public job operations
 
     async def submit(self, *, agent: str, prompt: str) -> Job:
         """Persist a pending job and wake the dispatcher without running the agent inline."""
@@ -89,6 +93,8 @@ class Jobs:
             return await self._events.commit(lambda: self._store.retry_failed(job_id), status_event)
         finally:
             self._dispatcher.notify()
+
+    # Service guards
 
     def _require_agent(self, name: str) -> None:
         if name not in self._agents:

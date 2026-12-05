@@ -85,11 +85,10 @@ class Dispatcher:
         self._interrupt = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
+    # Dispatcher controls
+
     def start(self) -> None:
         self._task = asyncio.create_task(self._dispatch(), name="prompt-server dispatcher")
-
-    def notify(self) -> None:
-        self._wake.set()
 
     async def stop(self, grace_ms: int) -> None:
         """Stop claims immediately and signal remaining attempts after the grace period."""
@@ -104,6 +103,11 @@ class Dispatcher:
                 return
         self._interrupt.set()
         await self._task
+
+    def notify(self) -> None:
+        self._wake.set()
+
+    # Claim scheduling and slots
 
     async def _dispatch(self) -> None:
         # One coordinator owns FIFO claims. Its task group keeps attempt
@@ -133,11 +137,20 @@ class Dispatcher:
                 self._active.add(task)
                 task.add_done_callback(self._release_slot)
 
+    async def _claim_next(self) -> Job | None:
+        # Another attempt can fail its terminal write while this claim waits
+        # for the commit boundary. Recheck both gates before touching the store.
+        if self._stop.is_set() or self._terminal_blockers:
+            return None
+        return await self._store.claim_next()
+
     def _release_slot(self, task: asyncio.Task[None]) -> None:
         # This runs after the entire attempt task, not just after the CLI
         # exits. Output drains and terminal persistence still occupy a slot.
         self._active.discard(task)
         self._wake.set()
+
+    # Attempt execution and output
 
     async def _run_claim(self, job: Job) -> None:
         agent = self._agents.get(job.agent)
@@ -149,13 +162,6 @@ class Dispatcher:
         else:
             outcome = await self._attempt(job, agent)
         await self._finish(job, outcome)
-
-    async def _claim_next(self) -> Job | None:
-        # Another attempt can fail its terminal write while this claim waits
-        # for the commit boundary. Recheck both gates before touching the store.
-        if self._stop.is_set() or self._terminal_blockers:
-            return None
-        return await self._store.claim_next()
 
     async def _attempt(self, job: Job, agent: Agent) -> Outcome:
         # The runner callback cannot await. A separate consumer drains its
@@ -225,6 +231,8 @@ class Dispatcher:
             if handoff.closed:
                 return
             handoff.ready.clear()
+
+    # Terminal persistence and store retries
 
     async def _finish(self, job: Job, outcome: Outcome) -> None:
         reported = False
