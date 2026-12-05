@@ -96,6 +96,16 @@ Test that restarting with a pending job and without its agent fails before any c
 
 Add a live-only HTTP stream using the same successful store updates. Clients receive the latest snapshot on connect, followed by new events. Reconnecting clients can recover the current record from the selected store, but the server does not replay old events. Subscription races, per-client buffering, keep-alives, and terminal closure belong to this milestone. A slow or disconnected stream must not stall the runner or store. Provider-specific structured events can follow separately.
 
+Use `GET /prompt/{id}/events` with the same bearer authentication as the other routes. Unknown IDs use the normal JSON `404` envelope. A successful response uses `text/event-stream` and `Cache-Control: no-cache`. Each named event carries one JSON object:
+
+| Event | Data |
+| --- | --- |
+| `snapshot` | The full public job record, as in the result of `GET /prompt/{id}`. Always first. |
+| `output` | The job `id`, `stream` set to `stdout`, and the new `chunk`. The preview update is committed before publication. Stderr stays in console diagnostics. |
+| `status` | The job `id` and new `status`. A `DONE` event includes the authoritative `response`, and an `ERROR` event includes the public `error` while preserving the saved preview. |
+
+There is no gap or duplicate between the snapshot and the updates that follow it. A terminal snapshot closes the stream immediately. Otherwise, send the terminal status and close. Reconnecting always starts with a fresh snapshot, even if the request supplies `Last-Event-ID`. Send comment keep-alives when idle. Bound each subscriber's queue and end an overflowed stream so the client can reconnect for a fresh snapshot.
+
 Milestone 3A verifies the SSE contract with a fake runner. Milestone 3B uses Claude Sonnet to verify that a local SSE client receives raw output and the terminal state from a live run.
 
 ## After SSE — configurable concurrency
@@ -110,7 +120,7 @@ Keep the runner factory provider-neutral. Qualify Claude Sonnet for serial execu
 
 ## HTTP surface
 
-Every route requires the configured bearer token. Return `{"success": true, "result": ...}` on success and `{"success": false, "result": {"code": "...", "message": "..."}}` on error. Error messages must not include credentials, tracebacks, or command diagnostics.
+Every route requires the configured bearer token. For JSON responses, return `{"success": true, "result": ...}` on success and `{"success": false, "result": {"code": "...", "message": "..."}}` on error. Error messages must not include credentials, tracebacks, or command diagnostics.
 
 Keep validation and response serialization in the FastAPI layer. Map request validation failures to the documented `400` response envelope rather than returning FastAPI's default validation response. Do not expose unauthenticated documentation or schema routes.
 
@@ -118,6 +128,7 @@ Keep validation and response serialization in the FastAPI layer. Map request val
 | --- | --- |
 | `POST /prompt` | Accept `{"prompt": "..."}` and return `202` with the stored job. Every accepted request creates a new job, even if the prompt matches an earlier submission. Survival across restart requires SQLite. |
 | `GET /prompt/{id}` | Return the current job from the store immediately, regardless of status, or `404` for an unknown ID. Include saved output and any public error. Do not wait for the runner to finish. |
+| `GET /prompt/{id}/events` | In Milestone 3A, open a live-only SSE stream for the job, or return `404` for an unknown ID. |
 | `POST /prompt/{id}/retry` | Requeue an `ERROR` job under the same ID and return `202` with its pending record. Return `404` for an unknown ID and `409` if retry is not allowed. |
 | `DELETE /prompt/{id}` | Cancel a pending job and return its terminal record. Return `404` for an unknown ID and `409` when cancellation is no longer allowed. |
 | `GET /prompts` | List job metadata newest first, with status, error-code, and creation-time filters and cursor pagination. Omit prompt and response text. |
