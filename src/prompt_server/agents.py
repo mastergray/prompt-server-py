@@ -31,13 +31,20 @@ class Runner(Protocol):
 
 
 class Agent(Protocol):
-    """Execute one attempt and return its final response."""
+    """Execute one attempt and return the final text that replaces its preview.
+
+    Agents emit incremental events on the running event loop. Since factories
+    run once, an agent that serves concurrent jobs must keep state local to
+    each call.
+    """
 
     async def run(self, prompt: str, *, emit: OutputSink) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
 class AgentContext:
+    """Startup dependencies shared with registered agent factories."""
+
     runner: Runner
 
 
@@ -62,6 +69,8 @@ class AgentProcRunner:
         ))
 
     async def run(self, prompt: str, *, emit: OutputSink) -> str:
+        # Keep provider-specific events on the adapter side. The dispatcher
+        # sees only decoded pipes and writes the authoritative result once.
         def on_stream(event: LLMRunnerStreamEvent) -> None:
             if isinstance(event, LLMRunnerOutputEvent):
                 emit(OutputEvent(event.stream, event.chunk))

@@ -230,9 +230,13 @@ class SQLitePromptStore(PromptStore):
             def execute() -> _T:
                 try:
                     if write:
+                        # Reserve the write before reading guarded state,
+                        # rather than upgrading a read transaction mid-claim.
                         connection.execute("BEGIN IMMEDIATE")
                     value = operation(connection)
                     if write:
+                        # Callers can now expose this state through HTTP,
+                        # SSE, or the console. No runner runs inside this transaction.
                         connection.commit()
                     return value
                 except BaseException as exc:
@@ -264,6 +268,8 @@ async def _in_thread(operation: Callable[[], _T]) -> _T:
 
 
 def _timestamp(value: datetime) -> str:
+    # Both stored timestamps and query bounds use fixed-width UTC strings
+    # so SQLite's text comparison preserves chronological ordering.
     return value.astimezone(UTC).isoformat(timespec="microseconds")
 
 

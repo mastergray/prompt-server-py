@@ -1,10 +1,14 @@
 # Prompt Server for Python
 
-Prompt Server is a local HTTP job queue for prompt-driven services. See the
-[spec](docs/spec.md) for the server contract and the [roadmap](docs/ROADMAP.md)
-for milestone scope.
+Prompt Server is a local HTTP job queue for AI services. Submit a job, watch
+its output over Server-Sent Events (SSE), and retrieve its final result.
+The built-in prompt agent uses Claude (Sonnet by default) or Codex through Agent Proc.
+Custom routes and agents share the same queue, authentication, and job API.
 
-## Run locally
+See the [spec](docs/spec.md) for the server contract and the
+[roadmap](docs/ROADMAP.md) for verification and deferred work.
+
+## Quick start
 
 Use Linux, Python 3.11 or newer, and uv. Install from the lockfile:
 
@@ -12,30 +16,25 @@ Use Linux, Python 3.11 or newer, and uv. Install from the lockfile:
 uv sync --locked
 ```
 
-Save this configuration as `server.json`:
+Save this as `server.json`. Claude with the `sonnet` alias is the default, so
+the example can omit the runner settings.
 
 ```json
 {
-  "bearer_token_env": "PROMPT_SERVER_TOKEN",
-  "runner": {"provider": "claude", "model": "sonnet"}
+  "bearer_token_env": "PROMPT_SERVER_TOKEN"
 }
 ```
 
-Set a bearer token and start the server. The configured environment variable
-is removed from the runner's environment. The selected CLI uses its own
-credentials and must be available on the runner's `PATH`.
+Make sure the selected CLI is installed and authenticated. Its credentials
+are separate from the server token. Set the token and start the server:
 
 ```sh
 export PROMPT_SERVER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 .venv/bin/prompt-server --config server.json
 ```
 
-The server selects one runner at startup. Claude/Sonnet is the default. To
-use Codex, set `"runner": {"provider": "codex"}` and start in a Git workspace
-accepted by your Codex CLI, or set `runner.cwd` to one. Codex uses its own
-configured model unless you provide `runner.model`.
-
-In another terminal with the same token set, submit a job:
+Set the **same** token value in the client shell before sending a request.
+The following POST returns `202 Accepted` with a job ID under `result.id`:
 
 ```sh
 curl -sS http://127.0.0.1:8000/prompt \
@@ -44,67 +43,192 @@ curl -sS http://127.0.0.1:8000/prompt \
   --data '{"prompt":"Say hello in one sentence."}'
 ```
 
-Use the returned ID with `GET /prompt/{id}` to poll for the current response.
-`GET /prompts` lists metadata without prompt or response text.
-`DELETE /prompt/{id}` cancels a pending job, and `POST /prompt/{id}/retry`
-requeues a failed job under the same ID. Jobs run one at a time by default. The in-memory
-store loses all jobs when the server restarts.
+Every route requires the bearer token. Use the returned ID in the job
+routes below.
 
-To allow overlapping jobs, add `"max_concurrent_jobs": 2` to the top level of
-the JSON config and restart. The limit applies across all agents. Jobs are
-claimed in queue order, but can finish in any order. An agent instance can run
-multiple jobs at once under this setting, so custom agents should keep
-per-attempt state local to each invocation.
+| Method and route | What it does |
+| --- | --- |
+| `POST /prompt` | Queue text for the built-in prompt agent. |
+| `GET /prompt/{id}` | Read the job, including its original prompt and current or final response. |
+| `GET /prompt/{id}/events` | Open an SSE stream for the job. |
+| `GET /prompts` | List job metadata without prompt or response text. Supports filters and cursors. |
+| `DELETE /prompt/{id}` | Cancel a pending job. |
+| `POST /prompt/{id}/retry` | Requeue a failed job with the same ID and original agent. |
 
-### Watch a job with Server-Sent Events
+To watch job `1`, for example:
 
 ```sh
-curl -NsS "http://127.0.0.1:8000/prompt/1/events" \
+curl -NsS http://127.0.0.1:8000/prompt/1/events \
   -H "Authorization: Bearer $PROMPT_SERVER_TOKEN"
 ```
 
-The stream starts with a `snapshot`, then sends `output` and `status` events.
-It closes when the job reaches a terminal state. Reconnect for the latest
-snapshot if a connection drops. The server does not replay events, and it
-disconnects clients that fall behind their bounded buffer.
+The stream sends a `snapshot` first, then saved stdout chunks as `output`
+events and lifecycle changes as `status` events. It closes at a terminal
+state. On reconnect, read the fresh snapshot rather than expecting replay.
+Stderr is console diagnostics only.
 
-### SQLite durability
+## Configuration reference
 
-Memory is the default. To keep jobs across restarts, add a `store` setting
-to the JSON configuration:
+Configuration is read once at startup. Restart the server to apply changes.
+The JSON names below are nested where shown, and unknown fields are rejected.
+
+| JSON key | Default | Accepted values and effect |
+| --- | --- | --- |
+| `bearer_token_env` | Required | Name of a nonblank environment variable. The file never contains the token itself. |
+| `host` | `127.0.0.1` | Listen address. The default binds only to loopback. |
+| `port` | `8000` | Integer from 1 through 65535. |
+| `max_concurrent_jobs` | `1` | Positive integer. Caps active jobs across all agents. Jobs are claimed in FIFO order but can finish out of order. |
+| `shutdown_grace_ms` | `10000` | Nonnegative integer. Time for active jobs to finish before they are interrupted. Cleanup and final store writes still run when set to zero. |
+| `max_body_bytes` | `1048576` (1 MiB) | Positive integer. Limits request body bytes read by a route. |
+| `max_prompt_bytes` | `65536` (64 KiB) | Positive integer. Limits the submitted prompt's UTF-8 bytes. |
+| `store.backend` | `memory` | `memory` or `sqlite`. Memory loses jobs on restart. |
+| `store.path` | Required for `sqlite` | SQLite database file. Omit it when using memory. |
+| `runner.provider` | `claude` | `claude` or `codex`. One runner profile is shared across registered agents. |
+| `runner.model` | `sonnet` for Claude | Optional model override. Omit for Codex to use its CLI-configured model. |
+| `runner.command` | Provider name | Executable name on the runner's `PATH` or an explicit path. |
+| `runner.cwd` | Process working directory | Working directory for the runner. Use a Git workspace accepted by your Codex CLI when running Codex. |
+| `runner.environment` | Inherit | A nonempty object of string values replaces the child environment. An omitted or empty object inherits it. In either case the server-token variable is removed. |
+| `runner.timeout_ms` | `600000` (10 minutes) | Positive integer. Deadline for a runner invocation. |
+| `runner.max_buffer_bytes` | `1048576` (1 MiB) | Positive integer. Capture limit per stdout or stderr pipe, not a cap on all stored jobs. |
+
+Relative `store.path` and `runner.cwd` values are resolved against the JSON
+file's directory. For example, this config runs up to two jobs through
+Codex and keeps jobs durably in SQLite:
 
 ```json
 {
   "bearer_token_env": "PROMPT_SERVER_TOKEN",
-  "store": {"backend": "sqlite", "path": "data/jobs.db"}
+  "max_concurrent_jobs": 2,
+  "store": {"backend": "sqlite", "path": "data/jobs.db"},
+  "runner": {"provider": "codex", "cwd": "."}
 }
 ```
 
-The path is relative to the configuration file. Keep the database directory
-on a persistent filesystem, including SQLite's WAL sidecar files. Use one
-server process per database. At startup, pending jobs keep their queue
-position and any job left processing becomes `ERROR` with
-`PROMPT_INTERRUPTED`. Its saved output stays readable, and the server never
-retries it automatically.
+Keep the SQLite database directory, including its WAL files, on persistent
+storage. Use one server process per database. On restart, pending jobs keep
+their queue positions. A job left processing becomes `ERROR` with
+`PROMPT_INTERRUPTED` and retains its saved output. The server never retries
+it automatically.
 
-## Extend and test
+## Add an agent and routes
 
-`create_server(settings)` registers the built-in prompt routes. Chain
-`.agent(name, factory)` and uppercase HTTP methods such as `.POST()` to add
-your own. Route handlers use standard FastAPI signatures and can obtain the
-shared job service through `JobsDependency`. Use `.build()` to get the app
-without opening a socket or `.launch()` to serve it.
+The [runnable summary example](examples/summary_server.py) keeps the built-in
+routes and adds a `summary` agent, `POST /summaries`, and
+`GET /summary-info`. Save the quick-start config, set the token, then launch
+this script **instead of** the built-in CLI on the same port:
+
+```sh
+.venv/bin/python examples/summary_server.py --config server.json
+```
+
+### Define the agent
+
+An agent executes one attempt. It receives text and an `emit` callback for raw
+runner output, then returns the final response. The factory runs once per
+startup and receives the server's configured runner through `AgentContext`.
+
+```python
+from dataclasses import dataclass
+
+from prompt_server import Agent, AgentContext, OutputSink
+
+
+@dataclass(frozen=True, slots=True)
+class SummaryAgent:
+    context: AgentContext
+
+    async def run(self, prompt: str, *, emit: OutputSink) -> str:
+        task = f"Summarize the following text in three concise bullet points.\n\n{prompt}"
+        return await self.context.runner.run(task, emit=emit)
+
+
+def build_summary_agent(context: AgentContext) -> Agent:
+    return SummaryAgent(context)
+```
+
+Forwarding `emit` lets the server save and stream the runner output. The
+agent can transform the text it sends to the runner without changing the
+original prompt stored on the job. If concurrency is enabled, keep
+per-attempt state local to `run()` because the same agent instance can be
+called by multiple jobs at once.
+
+### Bind routes and select the agent
+
+Route handlers use normal FastAPI signatures. `JobsDependency` injects the
+shared job service, so the POST handler queues a job and returns immediately.
+The route chooses the agent by its registered name. Clients don't need to
+supply an agent name. A route like `summary_info` can respond without queuing
+anything.
+
+```python
+from pathlib import Path
+
+from prompt_server import (
+    JobResponse, JobsDependency, PromptRequest, create_server, serialize_job,
+)
+from prompt_server.config import load_settings
+
+
+async def submit_summary(body: PromptRequest, jobs: JobsDependency) -> JobResponse:
+    job = await jobs.submit(agent="summary", prompt=body.prompt)
+    return JobResponse(success=True, result=serialize_job(job))
+
+
+async def summary_info() -> JobResponse:
+    return JobResponse(success=True, result={"agent": "summary", "submission_route": "/summaries"})
+
+
+settings = load_settings(Path("server.json"))
+server = (
+    create_server(settings)
+    .agent("summary", build_summary_agent)
+    .POST("/summaries", submit_summary, status_code=202)
+    .GET("/summary-info", summary_info)
+)
+server.launch()
+```
+
+Use `server.build()` instead of `.launch()` to get the FastAPI app for an ASGI
+host or tests without opening a port. You can also create `ServerSettings`
+and `RunnerSettings` directly in Python instead of loading JSON. If you want
+to register every route yourself, start with `PromptServer(settings)`
+instead of `create_server(settings)`.
+
+Submit to the new route with the same token:
+
+```sh
+curl -sS http://127.0.0.1:8000/summaries \
+  -H "Authorization: Bearer $PROMPT_SERVER_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"prompt":"SQLite keeps job history on disk. Pending work survives a restart."}'
+```
+
+Use the standard `/prompt/{id}` and `/prompt/{id}/events` routes for this job.
+Extension routes inherit the same bearer authentication and error handling.
+When using SQLite, keep an agent name registered while pending jobs still
+reference it. The server won't substitute a different agent.
+
+## Code map
+
+- [server.py](src/prompt_server/server.py) composes the app and owns startup and shutdown.
+- [api.py](src/prompt_server/api.py) handles HTTP authentication, validation, and response formatting.
+  [jobs.py](src/prompt_server/jobs.py) resolves agent names and invokes atomic store operations.
+- [worker.py](src/prompt_server/worker.py) claims jobs, manages execution slots, and persists attempt
+  output. [agents.py](src/prompt_server/agents.py) adapts the selected CLI.
+- [store.py](src/prompt_server/store.py) defines job state and the in-memory implementation.
+  [sqlite_store.py](src/prompt_server/sqlite_store.py) implements the same contract with durable transactions.
+- [sse.py](src/prompt_server/sse.py) coordinates snapshots and event publication with committed writes
+  without waiting on subscribers.
+
+## Verification
 
 ```sh
 .venv/bin/python -m pytest
 ```
 
-After installing dependencies, tests need no network access or provider
-credentials. Most use a controlled fake runner. The adapter tests use a
-temporary local executable in place of the provider CLI.
-
-The `PromptStore` contract suite is parameterized so SQLite can run the same
-cases in Milestone 2.
+After installing dependencies, the default suite runs without network access
+or provider credentials. It covers both stores with the same contract tests
+and runs the summary example with a fake runner.
 
 ### Docker restart staging
 
@@ -115,34 +239,22 @@ PROMPT_SERVER_DOCKER_STAGING=1 .venv/bin/python -m pytest -m docker_staging
 ```
 
 Compose builds a local test image and exposes the server on a temporary
-loopback port. It uses a fake CLI and requires no model credentials. Each
-test replaces the container while keeping its SQLite named volume, then
-removes the temporary test project and volume. Image builds may need network
+loopback port. It uses a fake CLI and requires no model credentials. The
+tests replace the container while keeping its SQLite named volume, then
+remove the temporary test project and volume. The build can require network
 access to fetch base images and locked dependencies. No image is published.
 
-### Opt-in Sonnet qualification (1B, 3B, and 4B)
+### Opt-in live qualification
 
-With an authenticated Claude Code CLI on your `PATH`, run:
+Use an authenticated CLI on your `PATH`. The flags are independent:
 
 ```sh
 PROMPT_SERVER_LIVE_SONNET=1 .venv/bin/python -m pytest -m live_sonnet
-```
-
-The tests send short, synthetic prompts through the server and check stdout,
-saved results, process cleanup, and SSE over a local HTTP connection. The 4B
-check verifies two live Sonnet processes overlap and keep their results
-separate. The tests skip by default and do not check for exact model wording.
-Use `-k live_sse` for just 3B or `-k live_concurrency` for just 4B.
-
-### Opt-in Codex qualification (Milestone 5)
-
-With an authenticated Codex CLI and Git on your `PATH`, run the same live
-suite against Codex:
-
-```sh
 PROMPT_SERVER_LIVE_CODEX=1 .venv/bin/python -m pytest -m live_codex
 ```
 
-The two opt-in flags are independent. The Codex checks use a temporary Git
-workspace and exercise raw output, deadlines, cleanup, and overlapping SSE
-streams without sending repository content.
+Both suites use synthetic prompts to verify saved stdout, final results,
+deadlines, cleanup, and overlapping SSE streams. They check observable
+behavior, not exact model wording. With either marker, add `-k live_sse`
+for just streaming or `-k live_concurrency` for just overlapping executions.
+The Codex tests require Git and use a temporary Git workspace.

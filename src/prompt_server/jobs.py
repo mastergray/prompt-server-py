@@ -30,6 +30,8 @@ class Jobs:
 
     async def validate_pending_agents(self) -> None:
         """Reject startup with unrouteable work, independent of the storage backend."""
+        # Historical jobs remain readable without their agent. Only pending
+        # work must resolve against the startup registry before dispatch.
         filters = JobFilters(statuses=frozenset({JobStatus.PENDING}))
         missing: set[str] = set()
         before_id = None
@@ -44,6 +46,7 @@ class Jobs:
             raise ConfigurationError(f"Pending jobs reference unregistered agents: {names}.")
 
     async def submit(self, *, agent: str, prompt: str) -> Job:
+        """Persist a pending job and wake the dispatcher without running the agent inline."""
         self._ensure_accepting()
         self._require_agent(agent)
         if not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt:
@@ -74,6 +77,7 @@ class Jobs:
         return await self._events.commit(lambda: self._store.cancel_pending(job_id), status_event)
 
     async def retry(self, job_id: int) -> Job:
+        """Requeue a failed job under the same ID and original agent."""
         self._ensure_accepting()
         job = await self.read(job_id)
         if job.status is not JobStatus.ERROR:

@@ -63,6 +63,7 @@ class PublicHTTPError(HTTPException):
 
 
 def get_job_service(request: Request) -> JobService:
+    """Resolve the same lifespan-owned service for built-in and custom routes."""
     return request.app.state.jobs
 
 
@@ -98,6 +99,8 @@ class RequestPolicy:
         received = 0
 
         async def limited_receive() -> Message:
+            # Count chunks actually consumed, including bodies that don't
+            # advertise a Content-Length.
             nonlocal received
             message = await receive()
             if message["type"] == "http.request":
@@ -177,6 +180,7 @@ async def list_prompts(request: Request, jobs: JobsDependency) -> JobResponse:
 
 
 def serialize_job(job: Job, *, metadata_only: bool = False) -> dict[str, object]:
+    """Project a stored job to a public detail or list item."""
     fields: dict[str, object] = {
         "id": job.id, "status": job.status.value, "created_at": job.created_at.isoformat(),
         "started_at": job.started_at.isoformat() if job.started_at else None,
@@ -232,6 +236,8 @@ def _filter_digest(filters: JobFilters) -> str:
 
 
 def _encode_cursor(job_id: int, filters: JobFilters) -> str:
+    # Use a stable ID instead of a row offset so new jobs and retries don't
+    # shift the boundary. The filter digest binds the cursor to its query.
     payload = f"1:{job_id}:{_filter_digest(filters)}"
     return base64.urlsafe_b64encode(payload.encode("ascii")).decode("ascii").rstrip("=")
 

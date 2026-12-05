@@ -16,6 +16,8 @@ class ConfigurationError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class RunnerSettings:
+    """Startup options for the one CLI profile shared by registered agents."""
+
     provider: str = "claude"
     model: str | None = None
     cwd: Path | None = None
@@ -25,6 +27,8 @@ class RunnerSettings:
     command: str | None = None
 
     def __post_init__(self) -> None:
+        # Apply the same provider defaults to JSON and programmatic settings.
+        # Leaving the Codex model unset lets the Codex CLI resolve it.
         if self.command is None:
             object.__setattr__(self, "command", self.provider)
         if self.model is None and self.provider == "claude":
@@ -33,6 +37,8 @@ class RunnerSettings:
 
 @dataclass(frozen=True, slots=True)
 class ServerSettings:
+    """The HTTP, storage, and dispatch settings for one server process."""
+
     bearer_token_env: str
     runner: RunnerSettings = field(default_factory=RunnerSettings)
     host: str = "127.0.0.1"
@@ -60,6 +66,8 @@ def load_settings(path: Path) -> ServerSettings:
     runner = _fields(cfg.get("runner", {}), "runner", {
         "provider", "model", "command", "cwd", "environment", "timeout_ms", "max_buffer_bytes",
     })
+    # Resource paths in a config file follow the file, not the working
+    # directory of the shell that launched the server.
     cwd = (path.absolute().parent / _text(runner["cwd"], "runner.cwd")).resolve() if "cwd" in runner else None
     environment = runner.get("environment", {})
     _validate_environment(environment)
@@ -129,6 +137,8 @@ def read_token(settings: ServerSettings) -> bytes:
 
 def child_environment(settings: ServerSettings) -> dict[str, str]:
     """Make an explicit child environment that never includes the server token."""
+    # Passing an explicit copy prevents the CLI adapter from inheriting the
+    # original environment, even when no runner override was configured.
     env = dict(settings.runner.environment or os.environ)
     env.pop(settings.bearer_token_env, None)
     return env

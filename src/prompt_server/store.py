@@ -39,6 +39,8 @@ class JobError:
 
 @dataclass(frozen=True, slots=True)
 class Job:
+    """An immutable snapshot, with a stable job ID and a per-attempt sequence."""
+
     id: int
     prompt: str
     agent: str
@@ -66,7 +68,11 @@ class JobPage:
 
 
 class PromptStore(Protocol):
-    """Own atomic transitions. Output and finish are guarded by the claim sequence."""
+    """Own atomic job transitions without depending on HTTP or runners.
+
+    A retry keeps the public ID, assigns a new FIFO position, and invalidates
+    output and finish writes made with the old attempt sequence.
+    """
 
     async def create(self, prompt: str, *, agent: str) -> Job: ...
     async def get(self, job_id: int) -> Job | None: ...
@@ -94,6 +100,8 @@ class MemoryPromptStore(PromptStore):
         self._lock = Lock()
         self._jobs: dict[int, Job] = {}
         self._pending: deque[int] = deque()
+        # IDs order public history. Attempt sequences order claims and change
+        # on retry, while public history keeps the job in its original place.
         self._ids = count(1)
         self._attempts = count(1)
 
@@ -161,6 +169,8 @@ class MemoryPromptStore(PromptStore):
             job = self._active(job_id, attempt)
             if job is None:
                 return False
+            # Success replaces the streamed preview. Failure preserves it so
+            # clients can inspect partial progress before retrying.
             self._jobs[job_id] = replace(
                 job, status=JobStatus.ERROR if error else JobStatus.DONE,
                 response=job.response if response is None else response, error=error,

@@ -1,4 +1,4 @@
-"""Fluent composition and application lifespan for Prompt Server."""
+"""Compose routes and agents, then own their resources through ASGI lifespan."""
 
 from __future__ import annotations
 
@@ -114,6 +114,8 @@ class PromptServer:
         """Create a FastAPI app without opening a listening socket."""
         settings = self._settings
         validate_settings(settings)
+        # A built app gets a fixed registry. Factories run at startup, not
+        # while registering routes or building an app for an ASGI host.
         factories = dict(self._agents)
 
         @asynccontextmanager
@@ -130,6 +132,8 @@ class PromptServer:
                     max_concurrent_jobs=settings.max_concurrent_jobs,
                 )
                 jobs = Jobs(store, agents, dispatcher, settings.max_prompt_bytes, events)
+                # Durable recovery has already run. Don't publish the job
+                # service or claim work until saved jobs can be routed.
                 await jobs.validate_pending_agents()
                 app.state.job_events = events
                 app.state.jobs = jobs
@@ -141,6 +145,8 @@ class PromptServer:
                     jobs.stop_accepting()
                     app.state.bearer_token = None
                     try:
+                        # Keep the store and event hub alive for the final
+                        # writes from jobs finishing during shutdown.
                         await dispatcher.stop(settings.shutdown_grace_ms)
                     finally:
                         events.close()

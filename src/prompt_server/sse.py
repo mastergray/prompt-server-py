@@ -59,6 +59,8 @@ class JobEvents:
 
     def __init__(self, store: PromptStore) -> None:
         self._store = store
+        # Subscription must see each change either in its snapshot or as an
+        # event. Reads for ordinary HTTP detail don't register a listener.
         self._boundary = asyncio.Lock()
         self._subscribers: dict[int, set[asyncio.Queue[Event | None]]] = {}
         self._closed = False
@@ -131,6 +133,8 @@ class JobEvents:
                 self.leave(event.job_id, queue)
             else:
                 if event.terminal:
+                    # An immediate manual retry belongs to a new stream.
+                    # The old listener already has its terminal event queued.
                     self.leave(event.job_id, queue)
 
     @staticmethod
@@ -169,6 +173,8 @@ class JobEventResponse(StreamingResponse):
                 async with asyncio.timeout(KEEPALIVE_SECONDS):
                     event = await queue.get()
             except TimeoutError:
+                # Comments keep HTTP intermediaries active without advancing
+                # the job stream or defining a replay position.
                 yield ": keep-alive\n\n"
                 continue
             if event is None:

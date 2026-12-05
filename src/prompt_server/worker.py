@@ -106,6 +106,8 @@ class Dispatcher:
         await self._task
 
     async def _dispatch(self) -> None:
+        # One coordinator owns FIFO claims. Its task group keeps attempt
+        # tasks alive through cleanup, even after the claim loop stops.
         claim_failed = False
         async with asyncio.TaskGroup() as attempts:
             while not self._stop.is_set():
@@ -132,6 +134,8 @@ class Dispatcher:
                 task.add_done_callback(self._release_slot)
 
     def _release_slot(self, task: asyncio.Task[None]) -> None:
+        # This runs after the entire attempt task, not just after the CLI
+        # exits. Output drains and terminal persistence still occupy a slot.
         self._active.discard(task)
         self._wake.set()
 
@@ -154,6 +158,8 @@ class Dispatcher:
         return await self._store.claim_next()
 
     async def _attempt(self, job: Job, agent: Agent) -> Outcome:
+        # The runner callback cannot await. A separate consumer drains its
+        # queue, while the attempt owns cancellation and waits for cleanup.
         handoff = OutputHandoff(self._capacity)
         producer = asyncio.create_task(self._produce(job, agent, handoff))
         consumer = asyncio.create_task(self._consume(job, handoff))
@@ -205,6 +211,8 @@ class Dispatcher:
             while not handoff.queue.empty():
                 event = handoff.queue.get_nowait()
                 if event.stream == "stdout":
+                    # Persist before SSE or console delivery. Stderr goes
+                    # only to the console and never enters the job preview.
                     saved = await self._events.commit(
                         lambda: self._store.append_response(job.id, job.enqueue_sequence, event.chunk),
                         lambda written: Event(job.id, "output", {
@@ -243,6 +251,8 @@ class Dispatcher:
                 return
 
     async def _save_terminal(self, job: Job, outcome: Outcome) -> bool:
+        # Update the claim barrier inside the same commit boundary. A claim
+        # already waiting there must see a failed terminal write before it runs.
         key = (job.id, job.enqueue_sequence)
         try:
             saved = await self._store.finish(
