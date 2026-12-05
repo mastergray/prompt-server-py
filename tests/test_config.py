@@ -40,6 +40,22 @@ def test_json_defaults_and_relative_working_directory(tmp_path: Path, monkeypatc
     assert settings.shutdown_grace_ms == 10_000
 
 
+def test_codex_configuration_uses_the_cli_default_model_and_correct_command(tmp_path: Path) -> None:
+    path = config_file(tmp_path, {"bearer_token_env": TOKEN_ENV, "runner": {"provider": "codex"}})
+    settings = load_settings(path)
+    assert settings.runner.provider == settings.runner.command == "codex"
+    assert settings.runner.model is None
+    assert RunnerSettings(provider="codex") == settings.runner
+
+
+def test_codex_can_select_an_explicit_model_and_command(tmp_path: Path) -> None:
+    path = config_file(tmp_path, {
+        "bearer_token_env": TOKEN_ENV, "runner": {"provider": "codex", "model": "configured-model", "command": "/bin/cli"},
+    })
+    runner = load_settings(path).runner
+    assert (runner.provider, runner.model, runner.command) == ("codex", "configured-model", "/bin/cli")
+
+
 @pytest.mark.parametrize("contents", [b"{", b"\xff", b"[]", b"null"])
 def test_rejects_invalid_json_files(tmp_path: Path, contents: bytes) -> None:
     path = tmp_path / "server.json"

@@ -96,7 +96,7 @@ without opening a socket or `.launch()` to serve it.
 
 After installing dependencies, tests need no network access or provider
 credentials. Most use a controlled fake runner. The adapter tests use a
-temporary local executable in place of the Claude CLI.
+temporary local executable in place of the provider CLI.
 
 The `PromptStore` contract suite is parameterized so SQLite can run the same
 cases in Milestone 2.
@@ -127,4 +127,17 @@ The tests send short, synthetic prompts through the server and check stdout,
 saved results, process cleanup, and SSE over a local HTTP connection. The 4B
 check verifies two live Sonnet processes overlap and keep their results
 separate. The tests skip by default and do not check for exact model wording.
-Use `-k sonnet_sse` for just 3B or `-k sonnet_concurrency` for just 4B.
+Use `-k live_sse` for just 3B or `-k live_concurrency` for just 4B.
+
+### Opt-in Codex qualification (Milestone 5)
+
+With an authenticated Codex CLI and Git on your `PATH`, run the same live
+suite against Codex:
+
+```sh
+PROMPT_SERVER_LIVE_CODEX=1 .venv/bin/python -m pytest -m live_codex
+```
+
+The two opt-in flags are independent. The Codex checks use a temporary Git
+workspace and exercise raw output, deadlines, cleanup, and overlapping SSE
+streams without sending repository content.

@@ -122,6 +122,8 @@ Milestone 4A verifies concurrency with gated fake jobs. Milestone 4B checks that
 
 Keep the runner factory provider-neutral. Qualify Claude Sonnet for serial execution, then use it to verify SSE and configurable concurrency. After those features pass, run the same server acceptance scenarios with Codex. Check raw output and final-result persistence, SSE delivery, timeouts, cleanup, and overlapping jobs. Keep both providers out of the default hermetic suite. Provider parity means equivalent server behavior, not identical model prose.
 
+Select Codex at startup with `"runner": {"provider": "codex"}`. Its command defaults to `codex`. If `runner.model` is omitted, use the Codex CLI's configured model. Use the pinned Agent Proc Codex profile, including an ephemeral session and a read-only sandbox. Claude with Sonnet remains the server default. Provider selection does not change the HTTP contract.
+
 ## HTTP surface
 
 Every route requires the configured bearer token. For JSON responses, return `{"success": true, "result": ...}` on success and `{"success": false, "result": {"code": "...", "message": "..."}}` on error. Error messages must not include credentials, tracebacks, or command diagnostics.

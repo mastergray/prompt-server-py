@@ -1,4 +1,4 @@
-"""Serial, SSE, and concurrent qualification of the real Claude CLI."""
+"""Run the same live server contract against explicitly selected providers."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
+import subprocess
 import sys
 
 import httpx
@@ -24,23 +26,40 @@ from prompt_server.store import JobStatus, MemoryPromptStore
 from prompt_server.worker import print_output
 from tests.support import AUTH, TOKEN_ENV, job_detail, local_client, submit
 
-pytestmark = [
-    pytest.mark.asyncio,
-    pytest.mark.live_sonnet,
-    pytest.mark.skipif(
-        os.environ.get("PROMPT_SERVER_LIVE_SONNET") != "1",
-        reason="set PROMPT_SERVER_LIVE_SONNET=1 to run the live Sonnet qualification",
-    ),
-]
+pytestmark = pytest.mark.asyncio
 
 
-def tracked_cli(tmp_path: Path, *, release_file: Path | None = None) -> tuple[ServerSettings, Path, Path]:
+@pytest.fixture(params=[
+    pytest.param("claude", id="sonnet", marks=[
+        pytest.mark.live_sonnet,
+        pytest.mark.skipif(
+            os.environ.get("PROMPT_SERVER_LIVE_SONNET") != "1",
+            reason="set PROMPT_SERVER_LIVE_SONNET=1 to qualify Sonnet",
+        ),
+    ]),
+    pytest.param("codex", id="codex", marks=[
+        pytest.mark.live_codex,
+        pytest.mark.skipif(
+            os.environ.get("PROMPT_SERVER_LIVE_CODEX") != "1",
+            reason="set PROMPT_SERVER_LIVE_CODEX=1 to qualify Codex",
+        ),
+    ]),
+])
+def provider(request: pytest.FixtureRequest) -> str:
+    return str(request.param)
+
+
+def tracked_cli(tmp_path: Path, provider: str, *, release_file: Path | None = None) -> tuple[ServerSettings, Path, Path]:
     """Record the child PID and then exec the genuine CLI with unchanged arguments."""
-    command = shutil.which("claude")
-    assert command, "Live Sonnet qualification requires Claude Code on PATH."
+    command = shutil.which(provider)
+    assert command, f"Live qualification requires {provider} on PATH."
     executable = Path(command).resolve()
+    cwd = tmp_path / "workspace"
+    cwd.mkdir()
+    if provider == "codex":
+        subprocess.run(["git", "init", "--quiet", "--template=", str(cwd)], check=True, timeout=5)
     pid_file = tmp_path / "runner.pid"
-    wrapper = tmp_path / "tracked-claude"
+    wrapper = tmp_path / f"tracked-{provider}"
     gate = (
         "import time\n"
         f"while not Path({str(release_file)!r}).exists():\n"
@@ -59,22 +78,22 @@ def tracked_cli(tmp_path: Path, *, release_file: Path | None = None) -> tuple[Se
     wrapper.chmod(0o700)
     settings = ServerSettings(
         bearer_token_env=TOKEN_ENV, shutdown_grace_ms=0,
-        runner=RunnerSettings(command=str(wrapper), cwd=tmp_path, timeout_ms=90_000),
+        runner=RunnerSettings(provider=provider, command=str(wrapper), cwd=cwd, timeout_ms=90_000),
     )
     return settings, pid_file, executable
 
 
 def assert_reaped(pid: int) -> None:
     """The terminal outcome must not be visible while the child still exists."""
-    assert not Path(f"/proc/{pid}").exists(), f"Claude child {pid} was not reaped"
+    assert not Path(f"/proc/{pid}").exists(), f"Runner child {pid} was not reaped"
     with pytest.raises(ProcessLookupError):
         os.killpg(pid, 0)
 
 
-async def test_live_sonnet_stdout_final_result_and_cleanup(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+async def test_live_stdout_final_result_and_cleanup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], provider: str,
 ) -> None:
-    settings, pid_file, _ = tracked_cli(tmp_path)
+    settings, pid_file, _ = tracked_cli(tmp_path, provider)
     console: list[tuple[int, OutputEvent]] = []
 
     async def capture_output(job_id: int, event: OutputEvent) -> None:
@@ -98,28 +117,48 @@ async def test_live_sonnet_stdout_final_result_and_cleanup(
         assert_reaped(int(pid_file.read_text(encoding="ascii")))
 
 
-async def test_live_sonnet_runner_is_reaped_after_shutdown(tmp_path: Path) -> None:
-    settings, pid_file, executable = tracked_cli(tmp_path)
+async def test_live_runner_is_reaped_after_shutdown(tmp_path: Path, provider: str) -> None:
+    settings, pid_file, executable = tracked_cli(tmp_path, provider)
     store = MemoryPromptStore()
     async with local_client(create_server(settings, store_factory=lambda: store)) as client:
         accepted = await submit(client, "Without using tools, write a plain-text list of 40 fictional fruit names.")
-        async with asyncio.timeout(15):
-            while True:
-                try:
-                    pid = int(pid_file.read_text(encoding="ascii"))
-                    if running_cli(pid, executable):
-                        break
-                except (FileNotFoundError, ValueError):
-                    pass
-                current = await job_detail(client, accepted["id"])
-                assert current["status"] in {"PENDING", "PROCESSING"}, current["error"]
-                await asyncio.sleep(0.01)
+        pid = await wait_for_cli(client, accepted["id"], pid_file, executable)
         assert (await job_detail(client, accepted["id"]))["status"] == "PROCESSING"
 
     assert_reaped(pid)
     saved = await store.get(accepted["id"])
     assert saved is not None and saved.status is JobStatus.ERROR
     assert saved.error is not None and saved.error.code == "PROMPT_INTERRUPTED"
+
+
+async def wait_for_cli(client: httpx.AsyncClient, job_id: int, pid_file: Path, executable: Path) -> int:
+    async with asyncio.timeout(15):
+        while True:
+            try:
+                pid = int(pid_file.read_text(encoding="ascii"))
+                if running_cli(pid, executable):
+                    return pid
+            except (FileNotFoundError, ValueError):
+                pass
+            current = await job_detail(client, job_id)
+            assert current["status"] in {"PENDING", "PROCESSING"}, current["error"]
+            await asyncio.sleep(0.01)
+
+
+async def test_live_runner_deadline_reaps_the_process(tmp_path: Path, provider: str) -> None:
+    settings, pid_file, executable = tracked_cli(tmp_path, provider)
+    settings = replace(settings, runner=replace(settings.runner, timeout_ms=2_000))
+    async with local_client(create_server(settings)) as client:
+        job_id = (await submit(client, "Without tools, name a familiar kind of tree."))["id"]
+        pid = await wait_for_cli(client, job_id, pid_file, executable)
+        assert os.getpgid(pid) == pid  # Only stop the isolated process created by the test.
+        os.kill(pid, signal.SIGSTOP)
+        async with asyncio.timeout(8):
+            while (current := await job_detail(client, job_id))["status"] == "PROCESSING":
+                await asyncio.sleep(0.05)
+        assert current["status"] == "ERROR" and current["error"]["code"] == "RUNNER_FAILED"
+        assert_reaped(pid)
+        assert pid_file.read_text(encoding="ascii").splitlines() == [str(pid)]
 
 
 @asynccontextmanager
@@ -146,9 +185,9 @@ async def loopback_client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
             await asyncio.wait_for(serving, timeout=8)
 
 
-async def test_live_sonnet_sse_delivers_stdout_and_terminal_state(tmp_path: Path) -> None:
-    release = tmp_path / "start-sonnet"
-    settings, pid_file, _ = tracked_cli(tmp_path, release_file=release)
+async def test_live_sse_delivers_stdout_and_terminal_state(tmp_path: Path, provider: str) -> None:
+    release = tmp_path / "start-runner"
+    settings, pid_file, _ = tracked_cli(tmp_path, provider, release_file=release)
     async with loopback_client(create_server(settings).build()) as client:
         job = await submit(
             client, "Without tools, name three familiar trees and describe each in one short plain-text sentence.",
@@ -209,9 +248,9 @@ def running_cli(pid: int, executable: Path) -> bool:
     return os.fsencode(executable) in command[:2]
 
 
-async def test_live_sonnet_concurrency_isolates_overlapping_sse_jobs(tmp_path: Path) -> None:
+async def test_live_concurrency_isolates_overlapping_sse_jobs(tmp_path: Path, provider: str) -> None:
     release = tmp_path / "start-both"
-    settings, pid_file, executable = tracked_cli(tmp_path, release_file=release)
+    settings, pid_file, executable = tracked_cli(tmp_path, provider, release_file=release)
     async with loopback_client(create_server(replace(settings, max_concurrent_jobs=2)).build()) as client:
         first = await submit(client, "Without tools, explain how a rainbow forms in eight short plain-text sentences.")
         second = await submit(client, "Without tools, explain how a piano makes sound in eight short plain-text sentences.")
@@ -235,7 +274,7 @@ async def test_live_sonnet_concurrency_isolates_overlapping_sse_jobs(tmp_path: P
                         job_detail(client, a), job_detail(client, b),
                     ))
                     release.touch()
-                    # Observe both actual Claude processes, not just the gated wrappers.
+                    # Observe both actual CLI processes, not just the gated wrappers.
                     while not all(running_cli(pid, executable) for pid in pids):
                         await asyncio.sleep(0.01)
                 a_result, b_result = await asyncio.gather(
