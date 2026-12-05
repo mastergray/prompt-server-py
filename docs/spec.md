@@ -1,6 +1,6 @@
 # Prompt Server for Python
 
-**Status:** Milestones 1A, 1B, 2, 3A, 3B, and 4A verified. Live concurrent Sonnet qualification is tracked in 4B.
+**Status:** Milestones 1A through 4B verified. Codex qualification remains in Milestone 5.
 
 Prompt Server accepts text prompts over HTTP, queues them, and runs them through one configured LLM runner. The first milestone stores jobs in memory and sends live runner output to the server console. Clients can fetch the current response over HTTP. SQLite durability and Server-Sent Events (SSE) are separate later milestones.
 

@@ -21,7 +21,9 @@ Milestone 3A passed offline on December 5, 2026. The SSE suite covers snapshot r
 
 Milestone 3B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.1.336 using the `sonnet` alias. A client connected over loopback before the live runner started, received raw stdout followed by `DONE`, and verified that the stream closed and its output matched the final saved result. No runtime code changed for qualification.
 
-Milestone 4A passed offline on December 5, 2026. Gated jobs verified bounded concurrency and FIFO claims with both memory and SQLite, out-of-order completion, and isolation of job output, SSE events, and shutdown outcomes. Both Docker restart tests still pass. Live overlap is tracked in 4B.
+Milestone 4A passed offline on December 5, 2026. Gated jobs verified bounded concurrency and FIFO claims with both memory and SQLite, out-of-order completion, and isolation of job output, SSE events, and shutdown outcomes. Both Docker restart tests still pass.
+
+Milestone 4B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.1.336 using the `sonnet` alias. Two Claude processes were live at the same time. Separate HTTP streams delivered each job's own stdout and terminal SSE event, the saved responses matched their respective streams, and both processes were reaped. No runtime code changed for qualification.
 
 ## Test strategy
 
