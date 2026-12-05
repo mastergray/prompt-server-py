@@ -4,18 +4,27 @@ The [spec](spec.md) defines the server contract. This roadmap sets the implement
 
 | Milestone | Build | Ready when |
 | --- | --- | --- |
-| **1. In-memory queue** | FastAPI, JSON startup configuration, bearer authentication, an in-memory `PromptStore`, one job at a time, and raw console output. | A fake runner proves that submitted jobs start in FIFO order and that stdout is recorded before it reaches the console. Clients can read the current state, cancel pending work, retry a failed job under its original ID, and list jobs with metadata filters and cursor pagination. A restart starts with an empty store. |
-| **2. SQLite and Docker staging** | Add a selectable SQLite store. Keep memory as the default. Run staging in Docker Compose with a fake runner and a named volume for the database directory. | Both stores pass the same lifecycle and pagination contract tests. Replacing the server container with the volume intact preserves completed results and pending work. Interrupted jobs become `ERROR` with saved output intact and are never retried automatically. Check graceful stop and abrupt termination separately. |
-| **3. SSE** | Add live job updates over HTTP. Begin with raw output and lifecycle events. | A client receives the current snapshot and subsequent events in order. Output updates reach the store before publication. Reconnecting recovers current state without event replay, and a slow or disconnected client cannot stall the runner. |
-| **4. Configurable concurrency** | Allow multiple in-flight jobs within a configured cap. Keep FIFO claim order. | Gated jobs prove the cap is enforced and jobs can finish out of order without mixing output, state, or SSE events. Timeout, retry, cancellation, and shutdown behavior stay isolated by job and attempt. |
+| **1A. In-memory queue** | FastAPI, JSON startup configuration, bearer authentication, an in-memory `PromptStore`, one job at a time, and raw console output. | A fake runner proves that submitted jobs start in FIFO order and that stdout is recorded before it reaches the console. Clients can read the full job record, cancel pending work, retry a failed job under its original ID, and list job metadata with filters and cursor pagination. A restart starts with an empty store. |
+| **1B. Local Sonnet qualification** | Run the Milestone 1 server locally with the Claude Sonnet adapter. | An opt-in smoke test verifies raw stdout, storage of the final result, and runner cleanup. |
+| **2. SQLite and Docker staging** | Add a selectable SQLite store. Keep memory as the default. Run staging in Docker Compose with a fake runner and a named volume for the database directory. | Both stores pass the same lifecycle and pagination contract tests. Replacing the server container with the volume intact preserves completed results and pending work. Interrupted jobs become `ERROR` with saved output intact and are never retried automatically. Check graceful stop and abrupt termination separately. Startup fails if a pending job names an unregistered agent, but completed records remain readable after their agents are removed. |
+| **3A. SSE** | Add live job updates over HTTP. Begin with raw output and lifecycle events. | With a fake runner, a client receives the current snapshot and subsequent events in order. Output updates reach the store before publication. Reconnecting recovers current state without event replay, and a slow or disconnected client cannot stall the runner. |
+| **3B. Live Sonnet SSE qualification** | Exercise the SSE endpoint with Claude Sonnet. | A local SSE client receives raw output from a live run and observes its terminal state. |
+| **4A. Configurable concurrency** | Allow multiple in-flight jobs within a configured cap. Keep FIFO claim order. | Gated fake jobs prove the cap is enforced and jobs can finish out of order without mixing output, state, or SSE events. Timeout, retry, cancellation, and shutdown behavior stay isolated by job and attempt. |
+| **4B. Live Sonnet concurrency qualification** | Run overlapping Claude Sonnet jobs on the local server. | Job output, final results, and SSE events stay isolated across overlapping live runs. |
 | **5. Second-runner qualification** | Run the same server acceptance scenarios with Codex after qualifying Claude Sonnet through serial execution, SSE, and concurrency. | Both runners satisfy the same server-visible behavior for output, final results, event delivery, deadlines, and cleanup. Tests do not depend on identical model prose. |
 
 ## Test strategy
 
 - Write the `PromptStore` contract tests first. They cover job identity, claim versus cancel, same-ID retry ordering, and filtering and pagination. Reuse them for SQLite rather than copying the expected behavior into a second suite.
 - Keep the default test suite offline. A fake runner drives HTTP and lifecycle tests, and Docker staging needs no provider credentials. Run live Claude Sonnet and Codex checks only when explicitly enabled.
+- Use A for offline acceptance and B for live qualification when a milestone has both. Track them separately so offline acceptance can pass while live qualification is pending. Milestone 2 is offline only. Milestone 5 is live qualification only and reuses the existing acceptance scenarios.
 - Review each milestone independently. A feature can pass its own tests without being promoted into an earlier milestone.
 
-## Deferred
+## Future Considerations
 
-PostgreSQL is a possible additional store, not a prerequisite for SQLite, SSE, or concurrency. Provider-specific structured events, prompt and response text search, long polling, submission idempotency keys, and multiple server processes sharing one store have no scheduled milestone.
+These items have been discussed but are not committed to a milestone.
+
+- **Queue capacity.** Consider a cap on pending jobs if long backlogs become a problem. Pending job count measures queued work, not the number or size of records retained by the store.
+- **Job history retention.** Consider age, count, or byte limits for retained terminal records if the service needs to run for long periods. Per-run output capture limits do not bound the combined size of saved prompts and responses. Milestone 1 adds neither a queue cap nor a history retention policy.
+- **Additional storage and execution models.** PostgreSQL is a possible additional store, not a prerequisite for SQLite, SSE, or concurrency. Multiple server processes sharing one store are also unscheduled.
+- **Other API features.** Provider-specific structured events, prompt and response text search, long polling, and submission idempotency keys remain unscheduled.
