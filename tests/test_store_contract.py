@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
+from prompt_server.sqlite_store import SQLitePromptStore
 from prompt_server.store import (
     Job, JobError, JobFilters, JobOperationError, JobStatus, MemoryPromptStore, PromptStore,
 )
@@ -16,10 +19,13 @@ pytestmark = pytest.mark.asyncio
 FAILURE = JobError("RUNNER_FAILED", "The runner failed.")
 
 
-@pytest.fixture(params=[pytest.param(MemoryPromptStore, id="memory")])
-def store(request: pytest.FixtureRequest) -> PromptStore:
-    factory: Callable[[], PromptStore] = request.param
-    return factory()
+@pytest_asyncio.fixture(params=["memory", "sqlite"])
+async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[PromptStore]:
+    if request.param == "memory":
+        yield MemoryPromptStore()
+    else:
+        async with SQLitePromptStore(tmp_path / "contract.db") as store:
+            yield store
 
 
 async def enqueue(store: PromptStore, prompt: str = "work", agent: str = "prompt") -> Job:

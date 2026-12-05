@@ -30,4 +30,7 @@ testpaths = ["tests"]
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra"
-markers = ["live_sonnet: requires explicit opt-in and authenticated Claude Code"]
+markers = [
+    "live_sonnet: requires explicit opt-in and authenticated Claude Code",
+    "docker_staging: requires explicit opt-in and a local Docker daemon",
+]
