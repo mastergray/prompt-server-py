@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .agents import Agent, ConsoleSink, OutputEvent
+from .sse import Event, JobEvents, outcome_event, status_event
 from .store import Job, JobError, PromptStore, StoreUnavailable
 
 logger = logging.getLogger(__name__)
@@ -62,11 +63,13 @@ class Dispatcher:
 
     def __init__(
         self, store: PromptStore, agents: Mapping[str, Agent], console: ConsoleSink, capacity: int,
+        events: JobEvents,
     ) -> None:
         self._store = store
         self._agents = agents
         self._console = console
         self._capacity = capacity
+        self._events = events
         self._wake = asyncio.Event()
         self._stop = asyncio.Event()
         self._interrupt = asyncio.Event()
@@ -98,7 +101,7 @@ class Dispatcher:
             # Clear before claiming so a submit during the claim cannot lose its wakeup.
             self._wake.clear()
             try:
-                job = await self._store.claim_next()
+                job = await self._events.commit(self._claim_next, status_event)
             except StoreUnavailable:
                 if not claim_failed:
                     logger.error("The store is unavailable. Job claiming is paused.")
@@ -118,6 +121,13 @@ class Dispatcher:
             else:
                 outcome = await self._attempt(job, agent)
             await self._finish(job, outcome)
+
+    async def _claim_next(self) -> Job | None:
+        # A claim can wait behind a snapshot. Recheck shutdown at the
+        # actual write boundary rather than before waiting for the lock.
+        if self._stop.is_set():
+            return None
+        return await self._store.claim_next()
 
     async def _attempt(self, job: Job, agent: Agent) -> Outcome:
         handoff = OutputHandoff(self._capacity)
@@ -171,7 +181,12 @@ class Dispatcher:
             while not handoff.queue.empty():
                 event = handoff.queue.get_nowait()
                 if event.stream == "stdout":
-                    saved = await self._store.append_response(job.id, job.enqueue_sequence, event.chunk)
+                    saved = await self._events.commit(
+                        lambda: self._store.append_response(job.id, job.enqueue_sequence, event.chunk),
+                        lambda written: Event(job.id, "output", {
+                            "id": job.id, "stream": event.stream, "chunk": event.chunk,
+                        }) if written else None,
+                    )
                     if not saved:
                         raise StoreUnavailable("The attempt could not save its output.")
                 await self._console(job.id, event)
@@ -183,8 +198,11 @@ class Dispatcher:
         reported = False
         while True:
             try:
-                saved = await self._store.finish(
-                    job.id, job.enqueue_sequence, response=outcome.response, error=outcome.error,
+                saved = await self._events.commit(
+                    lambda: self._store.finish(
+                        job.id, job.enqueue_sequence, response=outcome.response, error=outcome.error,
+                    ),
+                    lambda written: outcome_event(job.id, outcome.response, outcome.error) if written else None,
                 )
             except StoreUnavailable:
                 if not reported:

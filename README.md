@@ -45,6 +45,18 @@ Use the returned ID with `GET /prompt/{id}` to poll for the current response.
 requeues a failed job under the same ID. Jobs run one at a time. The in-memory
 store loses all jobs when the server restarts.
 
+### Watch a job with Server-Sent Events
+
+```sh
+curl -NsS "http://127.0.0.1:8000/prompt/1/events" \
+  -H "Authorization: Bearer $PROMPT_SERVER_TOKEN"
+```
+
+The stream starts with a `snapshot`, then sends `output` and `status` events.
+It closes when the job reaches a terminal state. Reconnect for the latest
+snapshot if a connection drops. The server does not replay events, and it
+disconnects clients that fall behind their bounded buffer.
+
 ### SQLite durability
 
 Memory is the default. To keep jobs across restarts, add a `store` setting

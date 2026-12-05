@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 from .agents import Agent
 from .config import ConfigurationError
+from .sse import JobEvents, status_event
 from .store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
 from .worker import Dispatcher
 
@@ -14,12 +15,14 @@ class Jobs:
     """Validate routing and input before invoking atomic store operations."""
 
     def __init__(
-        self, store: PromptStore, agents: Mapping[str, Agent], dispatcher: Dispatcher, max_prompt_bytes: int,
+        self, store: PromptStore, agents: Mapping[str, Agent], dispatcher: Dispatcher,
+        max_prompt_bytes: int, events: JobEvents,
     ) -> None:
         self._store = store
         self._agents = agents
         self._dispatcher = dispatcher
         self._max_prompt_bytes = max_prompt_bytes
+        self._events = events
         self._accepting = True
 
     def stop_accepting(self) -> None:
@@ -68,7 +71,7 @@ class Jobs:
 
     async def cancel(self, job_id: int) -> Job:
         self._ensure_accepting()
-        return await self._store.cancel_pending(job_id)
+        return await self._events.commit(lambda: self._store.cancel_pending(job_id), status_event)
 
     async def retry(self, job_id: int) -> Job:
         self._ensure_accepting()
@@ -79,7 +82,7 @@ class Jobs:
         # does not replace the store's atomic state guard on the write.
         self._require_agent(job.agent)
         try:
-            return await self._store.retry_failed(job_id)
+            return await self._events.commit(lambda: self._store.retry_failed(job_id), status_event)
         finally:
             self._dispatcher.notify()
 

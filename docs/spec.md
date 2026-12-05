@@ -1,6 +1,6 @@
 # Prompt Server for Python
 
-**Status:** Milestones 1A, 1B, and 2 verified. The default suite remains offline.
+**Status:** Milestones 1A, 1B, 2, and 3A verified. Live SSE qualification is tracked in 3B.
 
 Prompt Server accepts text prompts over HTTP, queues them, and runs them through one configured LLM runner. The first milestone stores jobs in memory and sends live runner output to the server console. Clients can fetch the current response over HTTP. SQLite durability and Server-Sent Events (SSE) are separate later milestones.
 
@@ -105,6 +105,8 @@ Use `GET /prompt/{id}/events` with the same bearer authentication as the other r
 | `status` | The job `id` and new `status`. A `DONE` event includes the authoritative `response`, and an `ERROR` event includes the public `error` while preserving the saved preview. |
 
 There is no gap or duplicate between the snapshot and the updates that follow it. A terminal snapshot closes the stream immediately. Otherwise, send the terminal status and close. Reconnecting always starts with a fresh snapshot, even if the request supplies `Last-Event-ID`. Send comment keep-alives when idle. Bound each subscriber's queue and end an overflowed stream so the client can reconnect for a fresh snapshot.
+
+An open stream does not extend server shutdown indefinitely. The CLI bounds HTTP connection drain before entering application lifespan shutdown. The configured job runner grace period still applies independently.
 
 Milestone 3A verifies the SSE contract with a fake runner. Milestone 3B uses Claude Sonnet to verify that a local SSE client receives raw output and the terminal state from a live run.
 

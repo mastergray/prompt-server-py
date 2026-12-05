@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 import json
 from pathlib import Path
 from typing import Any
@@ -301,3 +301,21 @@ async def test_a_blocked_client_does_not_stall_jobs_or_other_clients(monkeypatch
             unblock.set()
             await slow.event("snapshot")
             assert await slow.frame() is None
+
+
+async def test_shutdown_closes_a_pending_job_stream_without_claiming_the_job() -> None:
+    runner = ControlledRunner()
+    active = runner.script("hold open")
+    store = MemoryPromptStore()
+    async with AsyncExitStack() as stack:
+        app, client = await stack.enter_async_context(local_server(make_server(runner, store_factory=lambda: store)))
+        await submit(client, "hold open")
+        await wait(active.before)
+        pending = (await submit(client, "leave pending"))["id"]
+        async with subscribe(app, pending) as stream:
+            assert (await stream.event("snapshot"))["status"] == "PENDING"
+            await stack.aclose()
+            assert await stream.frame() is None
+    saved = await store.get(pending)
+    assert saved is not None and saved.status == "PENDING"
+    assert runner.calls == ["hold open"]

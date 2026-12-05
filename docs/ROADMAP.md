@@ -17,6 +17,8 @@ Milestone 1B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.
 
 Milestone 2 passed on December 5, 2026. The same store contract passed against memory and SQLite. Both Compose cases replaced the server container without replacing its volume. The graceful case saved the interrupted job before shutdown, and the abrupt case recovered it at startup. Both preserved completed results and pending FIFO order.
 
+Milestone 3A passed offline on December 5, 2026. The SSE suite covers snapshot races, committed stdout, terminal closure, reconnects, and slow clients. An open stream also passed a local CLI shutdown check with a fake runner. Live Sonnet SSE qualification remains a separate check in 3B.
+
 ## Test strategy
 
 - Write the `PromptStore` contract tests first. They cover job identity, claim versus cancel, same-ID retry ordering, and filtering and pagination. Reuse them for SQLite rather than copying the expected behavior into a second suite.

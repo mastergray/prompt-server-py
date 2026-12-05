@@ -39,6 +39,7 @@ from .api import (
 from .config import ConfigurationError, ServerSettings, child_environment, read_token, validate_settings
 from .jobs import Jobs
 from .sqlite_store import SQLitePromptStore
+from .sse import JobEvents, stream_prompt_events
 from .store import MemoryPromptStore, PromptStore
 from .worker import Dispatcher, print_output
 
@@ -123,9 +124,11 @@ class PromptServer:
             agents = {name: factory(context) for name, factory in factories.items()}
             async with AsyncExitStack() as resources:
                 store = await self._open_store(resources)
-                dispatcher = Dispatcher(store, agents, self._console_sink, self._output_buffer_capacity)
-                jobs = Jobs(store, agents, dispatcher, settings.max_prompt_bytes)
+                events = JobEvents(store)
+                dispatcher = Dispatcher(store, agents, self._console_sink, self._output_buffer_capacity, events)
+                jobs = Jobs(store, agents, dispatcher, settings.max_prompt_bytes, events)
                 await jobs.validate_pending_agents()
+                app.state.job_events = events
                 app.state.jobs = jobs
                 app.state.bearer_token = token
                 dispatcher.start()
@@ -137,6 +140,8 @@ class PromptServer:
                     try:
                         await dispatcher.stop(settings.shutdown_grace_ms)
                     finally:
+                        events.close()
+                        del app.state.job_events
                         del app.state.jobs
 
         app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -148,7 +153,12 @@ class PromptServer:
 
     def launch(self) -> None:
         """Build and serve in a single process until shutdown."""
-        uvicorn.run(self.build(), host=self._settings.host, port=self._settings.port, workers=1)
+        # Uvicorn waits for HTTP streams before entering lifespan shutdown.
+        # Bound that drain independently of the runner's own shutdown grace.
+        uvicorn.run(
+            self.build(), host=self._settings.host, port=self._settings.port, workers=1,
+            timeout_graceful_shutdown=1,
+        )
 
     async def _open_store(self, resources: AsyncExitStack) -> PromptStore:
         if self._store_factory is not None:
@@ -186,6 +196,7 @@ def create_server(
         .agent("prompt", build_prompt_agent)
         .POST("/prompt", submit_prompt, status_code=202)
         .GET("/prompt/{id}", read_prompt)
+        .GET("/prompt/{id}/events", stream_prompt_events)
         .POST("/prompt/{id}/retry", retry_prompt, status_code=202)
         .DELETE("/prompt/{id}", cancel_prompt)
         .GET("/prompts", list_prompts)
