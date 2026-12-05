@@ -1,0 +1,67 @@
+"""Agent protocol and the adapter for Agent Proc's raw runner output."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+from agent_proc import ClaudeRunner, ClaudeRunnerConfig, LLMRunnerOutputEvent, LLMRunnerRunConfig, LLMRunnerStreamEvent
+
+from .config import RunnerSettings
+
+
+@dataclass(frozen=True, slots=True)
+class OutputEvent:
+    stream: Literal["stdout", "stderr"]
+    chunk: str
+
+
+OutputSink = Callable[[OutputEvent], None]
+ConsoleSink = Callable[[int, OutputEvent], Awaitable[None]]
+
+
+class Runner(Protocol):
+    """Raw model runner boundary used by agents."""
+
+    async def run(self, prompt: str, *, emit: OutputSink) -> str: ...
+
+
+class Agent(Protocol):
+    """Execute one attempt and return its final response."""
+
+    async def run(self, prompt: str, *, emit: OutputSink) -> str: ...
+
+
+@dataclass(frozen=True, slots=True)
+class AgentContext:
+    runner: Runner
+
+
+AgentFactory = Callable[[AgentContext], Agent]
+RunnerFactory = Callable[[RunnerSettings, Mapping[str, str]], Runner]
+
+
+class AgentProcRunner:
+    """Translate the pinned Agent Proc runner API to the server's output boundary."""
+
+    def __init__(self, settings: RunnerSettings, environment: Mapping[str, str]) -> None:
+        self._runner = ClaudeRunner(ClaudeRunnerConfig(
+            command=settings.command, model=settings.model, cwd=settings.cwd, env=environment,
+            timeout_ms=settings.timeout_ms, max_buffer_bytes=settings.max_buffer_bytes,
+        ))
+
+    async def run(self, prompt: str, *, emit: OutputSink) -> str:
+        def on_stream(event: LLMRunnerStreamEvent) -> None:
+            if isinstance(event, LLMRunnerOutputEvent):
+                emit(OutputEvent(event.stream, event.chunk))
+
+        result = await self._runner.run(
+            prompt, LLMRunnerRunConfig(stream_output=True, stream_mode="raw", on_stream=on_stream),
+        )
+        return result.result
+
+
+def build_prompt_agent(context: AgentContext) -> Agent:
+    """Use the configured runner directly for unmodified text prompts."""
+    return context.runner

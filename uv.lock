@@ -183,6 +183,7 @@ source = { editable = "." }
 dependencies = [
     { name = "agent-proc-py" },
     { name = "fastapi" },
+    { name = "pydantic" },
     { name = "uvicorn" },
 ]
 
@@ -197,6 +198,7 @@ dev = [
 requires-dist = [
     { name = "agent-proc-py", git = "https://github.com/mastergray/agent-proc-py.git?rev=e7b479f756721e0d446a4d5e3ab05388b66d4b4a" },
     { name = "fastapi" },
+    { name = "pydantic", specifier = ">=2" },
     { name = "uvicorn" },
 ]
 

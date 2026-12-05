@@ -12,6 +12,7 @@ license-files = ["LICENSE"]
 dependencies = [
     "agent-proc-py @ git+https://github.com/mastergray/agent-proc-py.git@e7b479f756721e0d446a4d5e3ab05388b66d4b4a",
     "fastapi",
+    "pydantic>=2",
     "uvicorn",
 ]
 

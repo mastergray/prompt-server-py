@@ -1,0 +1,89 @@
+"""Job service shared by the built-in routes and extensions."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from .agents import Agent
+from .config import ConfigurationError
+from .store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
+from .worker import Dispatcher
+
+
+class Jobs:
+    """Validate routing and input before invoking atomic store operations."""
+
+    def __init__(
+        self, store: PromptStore, agents: Mapping[str, Agent], dispatcher: Dispatcher, max_prompt_bytes: int,
+    ) -> None:
+        self._store = store
+        self._agents = agents
+        self._dispatcher = dispatcher
+        self._max_prompt_bytes = max_prompt_bytes
+        self._accepting = True
+
+    def stop_accepting(self) -> None:
+        self._accepting = False
+
+    async def validate_pending_agents(self) -> None:
+        """Reject startup with unrouteable work, independent of the storage backend."""
+        filters = JobFilters(statuses=frozenset({JobStatus.PENDING}))
+        missing: set[str] = set()
+        before_id = None
+        while True:
+            page = await self._store.list_jobs(filters=filters, limit=200, before_id=before_id)
+            missing.update(job.agent for job in page.items if job.agent not in self._agents)
+            before_id = page.next_before_id
+            if before_id is None:
+                break
+        if missing:
+            names = ", ".join(repr(name) for name in sorted(missing))
+            raise ConfigurationError(f"Pending jobs reference unregistered agents: {names}.")
+
+    async def submit(self, *, agent: str, prompt: str) -> Job:
+        self._ensure_accepting()
+        self._require_agent(agent)
+        if not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt:
+            raise JobOperationError("INVALID_PROMPT", "A nonblank prompt without NUL is required.")
+        try:
+            size = len(prompt.encode("utf-8"))
+        except UnicodeError:
+            raise JobOperationError("INVALID_PROMPT", "The prompt is not valid UTF-8 text.") from None
+        if size > self._max_prompt_bytes:
+            raise JobOperationError("INVALID_PROMPT", "The prompt exceeds the byte limit.")
+        job = await self._store.create(prompt, agent=agent)
+        self._dispatcher.notify()
+        return job
+
+    async def read(self, job_id: int) -> Job:
+        job = await self._store.get(job_id)
+        if job is None:
+            raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
+        return job
+
+    async def list_jobs(self, *, filters: JobFilters, limit: int, before_id: int | None) -> JobPage:
+        return await self._store.list_jobs(filters=filters, limit=limit, before_id=before_id)
+
+    async def cancel(self, job_id: int) -> Job:
+        self._ensure_accepting()
+        return await self._store.cancel_pending(job_id)
+
+    async def retry(self, job_id: int) -> Job:
+        self._ensure_accepting()
+        job = await self.read(job_id)
+        if job.status is not JobStatus.ERROR:
+            raise JobOperationError("RETRY_NOT_ALLOWED", "Only failed jobs can be retried.")
+        # Agent assignment and the registry are immutable. Checking them here
+        # does not replace the store's atomic state guard on the write.
+        self._require_agent(job.agent)
+        pending = await self._store.retry_failed(job_id)
+        self._dispatcher.notify()
+        return pending
+
+    def _require_agent(self, name: str) -> None:
+        if name not in self._agents:
+            raise JobOperationError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
+
+    def _ensure_accepting(self) -> None:
+        if not self._accepting:
+            raise StoreUnavailable("The job service is shutting down.")

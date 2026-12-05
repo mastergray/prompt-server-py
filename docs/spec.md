@@ -1,6 +1,6 @@
 # Prompt Server for Python
 
-**Status:** Milestone 1A scaffold and offline contract tests. Server behavior is not implemented yet.
+**Status:** Milestone 1A implemented and checked offline. Live Sonnet qualification is tracked in Milestone 1B.
 
 Prompt Server accepts text prompts over HTTP, queues them, and runs them through one configured LLM runner. The first milestone stores jobs in memory and sends live runner output to the server console. Clients can fetch the current response over HTTP. SQLite durability and Server-Sent Events (SSE) are separate later milestones.
 
@@ -41,14 +41,14 @@ class Agent(Protocol):
     async def run(self, prompt: str, *, emit: OutputSink) -> str: ...
 ```
 
-`OutputSink` is a synchronous callback for decoded stdout or stderr chunks. The agent forwards output through it and returns the authoritative final response. The server owns the output handoff, persistence, console writes, and job cancellation during shutdown. The first implementation accepts text as agent input. It does not add structured job payloads or a RAG service.
+`OutputSink` is a synchronous callback for decoded stdout or stderr chunks. The agent forwards output from its event loop through it and returns the authoritative final response. The server owns the output handoff, persistence, console writes, and job cancellation during shutdown. The first implementation accepts text as agent input. It does not add structured job payloads or a RAG service.
 
 Route handlers use normal FastAPI request models, path parameters, and dependency injection. A typed `JobsDependency` gives a handler access to the shared job service. For example:
 
 ```python
 async def submit_prompt(body: PromptRequest, jobs: JobsDependency) -> JobResponse:
     job = await jobs.submit(agent="prompt", prompt=body.prompt)
-    return JobResponse(success=True, result=job)
+    return JobResponse(success=True, result=serialize_job(job))
 ```
 
 Any bound route can select a registered agent by name. The job service rejects an unknown agent before creating a job. Reject duplicate agent names and duplicate route method/path registrations before serving. Server-bound routes share the server's bearer authentication and error envelope. The HTTP client does not select an agent on `POST /prompt`. The dispatcher, not the request handler, invokes the selected agent. Routes that do not enqueue work need not select an agent.
@@ -169,6 +169,7 @@ The JSON stores the environment variable name, not the token value. A missing or
 | `bearer_token_env` | Required environment variable name. The referenced value is the bearer token for all requests. There is no unauthenticated mode. |
 | Listen address | Host defaults to loopback and port to `8000`. Both can be set in JSON. |
 | Runner profile | One server-controlled runner per process. The default suite injects a fake runner. The initial live profile uses the Agent Proc Claude adapter with model alias `sonnet`. Runner command, directory, environment, and model are not accepted from clients. |
+| Runner command and environment | `runner.command` defaults to `claude`. Set `runner.cwd` to override the working directory. A nonempty `runner.environment` replaces the inherited environment for the child. In both cases the server-token variable is removed. |
 | Runner output | Raw stdout and stderr are displayed on the server console. No first-milestone streaming mode option. |
 | Runner deadline and capture | 10-minute deadline by default. Use a 1 MiB capture cap per stdout and stderr stream unless configured otherwise. |
 | Shutdown grace period | `shutdown_grace_ms` defaults to 10 seconds. Zero skips the grace period but still allows time for runner cleanup and terminal writes. |
@@ -182,6 +183,8 @@ An in-memory store starts empty. With SQLite, open the database and mark any lef
 After any backend recovery and before accepting requests or starting the dispatcher, verify that every `PENDING` job names a registered agent. If an agent is missing, fail startup with a diagnostic that names it and leave the affected jobs pending. An agent referenced only by terminal records does not block startup.
 
 On graceful shutdown, stop accepting new requests and claiming pending jobs. Let processing jobs finish during the configured grace period. When the period expires, cancel the remaining runner tasks. Reap their child processes, preserve saved output, and mark those jobs `ERROR` with `PROMPT_INTERRUPTED` before closing the store. The grace period bounds the wait before cancellation, not the additional cleanup time. Only SQLite preserves records on process exit and can recover a terminal write that did not commit.
+
+If a terminal write still fails during shutdown, report the storage failure without claiming more work or reporting a successful terminal update. Durable startup recovery handles any record left in `PROCESSING`.
 
 ## First testable slice
 

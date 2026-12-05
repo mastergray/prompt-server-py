@@ -266,6 +266,7 @@ async def test_list_default_limit_and_explicit_maximum() -> None:
 @pytest.mark.parametrize("params", [
     {"status": "UNKNOWN"}, {"status": ""}, {"limit": 0}, {"limit": 201}, {"limit": "1.5"},
     {"created_from": "2026-01-01"}, {"created_before": "2026-01-01T01:00:00"},
+    {"created_before": "2026-01-01T01:00:00+01:99"},
     {"created_from": "2026-01-02T00:00:00Z", "created_before": "2026-01-01T00:00:00Z"},
     {"cursor": "not a server cursor"},
 ])

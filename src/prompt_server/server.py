@@ -1,72 +1,56 @@
-"""Fluent composition and injection surfaces for Milestone 1A."""
+"""Fluent composition and application lifespan for Prompt Server."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Annotated, Literal, Protocol, Self
+from typing import Self
 
-from fastapi import Depends, FastAPI
-from pydantic import BaseModel
+import uvicorn
+from fastapi import FastAPI
 
-from .config import RunnerSettings, ServerSettings
-from .store import Job, PromptStore
+from .agents import (
+    Agent as Agent,
+    AgentContext as AgentContext,
+    AgentFactory as AgentFactory,
+    AgentProcRunner,
+    ConsoleSink as ConsoleSink,
+    OutputEvent as OutputEvent,
+    OutputSink as OutputSink,
+    Runner as Runner,
+    RunnerFactory as RunnerFactory,
+    build_prompt_agent,
+)
+from .api import (
+    JobResponse as JobResponse,
+    JobService as JobService,
+    JobsDependency as JobsDependency,
+    PromptRequest as PromptRequest,
+    RequestPolicy,
+    cancel_prompt,
+    get_job_service as get_job_service,
+    install_error_handlers,
+    list_prompts,
+    read_prompt,
+    retry_prompt,
+    submit_prompt,
+)
+from .config import ConfigurationError, ServerSettings, child_environment, read_token, validate_settings
+from .jobs import Jobs
+from .store import MemoryPromptStore, PromptStore
+from .worker import Dispatcher, print_output
 
-
-@dataclass(frozen=True, slots=True)
-class OutputEvent:
-    stream: Literal["stdout", "stderr"]
-    chunk: str
-
-
-OutputSink = Callable[[OutputEvent], None]
-ConsoleSink = Callable[[int, OutputEvent], Awaitable[None]]
-
-
-class Runner(Protocol):
-    """Raw runner boundary used by agents."""
-
-    async def run(self, prompt: str, *, emit: OutputSink) -> str: ...
-
-
-class Agent(Protocol):
-    """Execute one attempt and return its final response."""
-
-    async def run(self, prompt: str, *, emit: OutputSink) -> str: ...
-
-
-@dataclass(frozen=True, slots=True)
-class AgentContext:
-    runner: Runner
-
-
-AgentFactory = Callable[[AgentContext], Agent]
-RunnerFactory = Callable[[RunnerSettings, Mapping[str, str]], Runner]
 StoreFactory = Callable[[], PromptStore]
 RouteHandler = Callable[..., object]
 
 
-class JobService(Protocol):
-    """Shared submission boundary exposed to route handlers."""
-
-    async def submit(self, *, agent: str, prompt: str) -> Job: ...
-
-
-class PromptRequest(BaseModel):
-    prompt: str
-
-
-class JobResponse(BaseModel):
-    success: Literal[True]
-    result: object
-
-
-def get_job_service() -> JobService:
-    """Resolve the job service for a bound route."""
-    raise NotImplementedError("Milestone 1A: jobs dependency")
-
-
-JobsDependency = Annotated[JobService, Depends(get_job_service)]
+@dataclass(frozen=True, slots=True)
+class _Route:
+    method: str
+    path: str
+    handler: RouteHandler
+    options: dict[str, object]
 
 
 class PromptServer:
@@ -81,29 +65,95 @@ class PromptServer:
         console_sink: ConsoleSink | None = None,
         output_buffer_capacity: int = 64,
     ) -> None:
+        if (
+            not isinstance(output_buffer_capacity, int) or isinstance(output_buffer_capacity, bool)
+            or output_buffer_capacity < 1
+        ):
+            raise ConfigurationError("The output buffer capacity must be positive.")
         self._settings = settings
-        self._runner_factory = runner_factory
-        self._store_factory = store_factory
-        self._console_sink = console_sink
+        self._runner_factory = runner_factory or AgentProcRunner
+        self._store_factory = store_factory or MemoryPromptStore
+        self._console_sink = console_sink or print_output
         self._output_buffer_capacity = output_buffer_capacity
+        self._agents: dict[str, AgentFactory] = {}
+        self._routes: dict[tuple[str, str], _Route] = {}
 
     def agent(self, name: str, factory: AgentFactory) -> Self:
-        raise NotImplementedError("Milestone 1A: register agent factory")
+        """Register an agent to be constructed once per startup."""
+        if not name or name != name.strip():
+            raise ConfigurationError("Agent names must be nonblank and have no surrounding whitespace.")
+        if name in self._agents:
+            raise ConfigurationError(f"Agent {name!r} is already registered.")
+        self._agents[name] = factory
+        return self
 
     def GET(self, path: str, handler: RouteHandler, **options: object) -> Self:
-        raise NotImplementedError("Milestone 1A: register GET route")
+        return self._route("GET", path, handler, options)
 
     def POST(self, path: str, handler: RouteHandler, **options: object) -> Self:
-        raise NotImplementedError("Milestone 1A: register POST route")
+        return self._route("POST", path, handler, options)
 
     def DELETE(self, path: str, handler: RouteHandler, **options: object) -> Self:
-        raise NotImplementedError("Milestone 1A: register DELETE route")
+        return self._route("DELETE", path, handler, options)
+
+    def PUT(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        return self._route("PUT", path, handler, options)
+
+    def PATCH(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        return self._route("PATCH", path, handler, options)
+
+    def HEAD(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        return self._route("HEAD", path, handler, options)
+
+    def OPTIONS(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        return self._route("OPTIONS", path, handler, options)
 
     def build(self) -> FastAPI:
-        raise NotImplementedError("Milestone 1A: build HTTP app and lifespan")
+        """Create a FastAPI app without opening a listening socket."""
+        settings = self._settings
+        validate_settings(settings)
+        factories = dict(self._agents)
+
+        @asynccontextmanager
+        async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+            token = read_token(settings)
+            runner = self._runner_factory(settings.runner, child_environment(settings))
+            context = AgentContext(runner)
+            agents = {name: factory(context) for name, factory in factories.items()}
+            store = self._store_factory()
+            dispatcher = Dispatcher(store, agents, self._console_sink, self._output_buffer_capacity)
+            jobs = Jobs(store, agents, dispatcher, settings.max_prompt_bytes)
+            await jobs.validate_pending_agents()
+            app.state.jobs = jobs
+            app.state.bearer_token = token
+            dispatcher.start()
+            try:
+                yield
+            finally:
+                jobs.stop_accepting()
+                app.state.bearer_token = None
+                try:
+                    await dispatcher.stop(settings.shutdown_grace_ms)
+                finally:
+                    del app.state.jobs
+
+        app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+        app.add_middleware(RequestPolicy, max_body_bytes=settings.max_body_bytes)
+        install_error_handlers(app)
+        for route in self._routes.values():
+            app.add_api_route(route.path, route.handler, methods=[route.method], **route.options)
+        return app
 
     def launch(self) -> None:
-        raise NotImplementedError("Milestone 1A: launch app")
+        """Build and serve in a single process until shutdown."""
+        uvicorn.run(self.build(), host=self._settings.host, port=self._settings.port, workers=1)
+
+    def _route(self, method: str, path: str, handler: RouteHandler, options: dict[str, object]) -> Self:
+        key = (method, path)
+        if key in self._routes:
+            raise ConfigurationError(f"The {method} route {path!r} is already registered.")
+        self._routes[key] = _Route(method, path, handler, options)
+        return self
 
 
 def create_server(
@@ -115,4 +165,15 @@ def create_server(
     output_buffer_capacity: int = 64,
 ) -> PromptServer:
     """Compose the built-in prompt routes and agent."""
-    raise NotImplementedError("Milestone 1A: compose built-in prompt service")
+    return (
+        PromptServer(
+            settings, runner_factory=runner_factory, store_factory=store_factory,
+            console_sink=console_sink, output_buffer_capacity=output_buffer_capacity,
+        )
+        .agent("prompt", build_prompt_agent)
+        .POST("/prompt", submit_prompt, status_code=202)
+        .GET("/prompt/{id}", read_prompt)
+        .POST("/prompt/{id}/retry", retry_prompt, status_code=202)
+        .DELETE("/prompt/{id}", cancel_prompt)
+        .GET("/prompts", list_prompts)
+    )

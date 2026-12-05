@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
 
 class ConfigurationError(ValueError):
@@ -19,6 +22,7 @@ class RunnerSettings:
     environment: Mapping[str, str] = field(default_factory=dict)
     timeout_ms: int = 600_000
     max_buffer_bytes: int = 1_048_576
+    command: str = "claude"
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,4 +39,109 @@ class ServerSettings:
 
 def load_settings(path: Path) -> ServerSettings:
     """Read and validate a startup JSON file."""
-    raise NotImplementedError("Milestone 1A: JSON startup configuration")
+    try:
+        payload: object = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ConfigurationError("Cannot read the server configuration as UTF-8 JSON.") from exc
+
+    cfg = _fields(payload, "config", {
+        "bearer_token_env", "host", "port", "store", "runner",
+        "shutdown_grace_ms", "max_body_bytes", "max_prompt_bytes",
+    })
+    store = _fields(cfg.get("store", {}), "store", {"backend"})
+    runner = _fields(cfg.get("runner", {}), "runner", {
+        "provider", "model", "command", "cwd", "environment", "timeout_ms", "max_buffer_bytes",
+    })
+    cwd = (path.absolute().parent / _text(runner["cwd"], "runner.cwd")).resolve() if "cwd" in runner else None
+    environment = runner.get("environment", {})
+    _validate_environment(environment)
+    settings = ServerSettings(
+        bearer_token_env=_text(cfg.get("bearer_token_env"), "bearer_token_env"),
+        host=_text(cfg.get("host", "127.0.0.1"), "host"),
+        port=_integer(cfg.get("port", 8000), "port", 1, 65_535),
+        store_backend=_text(store.get("backend", "memory"), "store.backend"),
+        shutdown_grace_ms=_integer(cfg.get("shutdown_grace_ms", 10_000), "shutdown_grace_ms", 0),
+        max_body_bytes=_integer(cfg.get("max_body_bytes", 1_048_576), "max_body_bytes", 1),
+        max_prompt_bytes=_integer(cfg.get("max_prompt_bytes", 65_536), "max_prompt_bytes", 1),
+        runner=RunnerSettings(
+            provider=_text(runner.get("provider", "claude"), "runner.provider"),
+            model=_text(runner.get("model", "sonnet"), "runner.model"),
+            command=_text(runner.get("command", "claude"), "runner.command"),
+            cwd=cwd,
+            environment=dict(cast(Mapping[str, str], environment)),
+            timeout_ms=_integer(runner.get("timeout_ms", 600_000), "runner.timeout_ms", 1),
+            max_buffer_bytes=_integer(runner.get("max_buffer_bytes", 1_048_576), "runner.max_buffer_bytes", 1),
+        ),
+    )
+    validate_settings(settings)
+    return settings
+
+
+def validate_settings(settings: ServerSettings) -> None:
+    """Apply the startup constraints to programmatic settings as well as JSON."""
+    name = _text(settings.bearer_token_env, "bearer_token_env")
+    if "=" in name:
+        raise ConfigurationError("bearer_token_env must be an environment variable name.")
+    _text(settings.host, "host")
+    _integer(settings.port, "port", 1, 65_535)
+    _integer(settings.shutdown_grace_ms, "shutdown_grace_ms", 0)
+    _integer(settings.max_body_bytes, "max_body_bytes", 1)
+    _integer(settings.max_prompt_bytes, "max_prompt_bytes", 1)
+    if settings.store_backend != "memory":
+        raise ConfigurationError("Only the memory store is supported.")
+    if settings.runner.provider != "claude":
+        raise ConfigurationError("Only the claude runner is supported.")
+    _text(settings.runner.model, "runner.model")
+    _text(settings.runner.command, "runner.command")
+    _integer(settings.runner.timeout_ms, "runner.timeout_ms", 1)
+    _integer(settings.runner.max_buffer_bytes, "runner.max_buffer_bytes", 1)
+    _validate_environment(settings.runner.environment)
+
+
+def read_token(settings: ServerSettings) -> bytes:
+    """Snapshot the bearer token before any store or runner is initialized."""
+    token = os.environ.get(settings.bearer_token_env)
+    if not token or not token.strip():
+        raise ConfigurationError("The configured bearer-token environment variable is missing or blank.")
+    try:
+        return token.encode("utf-8")
+    except UnicodeError:
+        raise ConfigurationError("The configured bearer token is not valid UTF-8.") from None
+
+
+def child_environment(settings: ServerSettings) -> dict[str, str]:
+    """Make an explicit child environment that never includes the server token."""
+    env = dict(settings.runner.environment or os.environ)
+    env.pop(settings.bearer_token_env, None)
+    return env
+
+
+def _fields(value: object, name: str, allowed: set[str]) -> dict[str, object]:
+    if not isinstance(value, dict):
+        raise ConfigurationError(f"{name} must be a JSON object.")
+    if value.keys() - allowed:
+        raise ConfigurationError(f"{name} contains an unsupported option.")
+    return value
+
+
+def _text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip() or "\x00" in value:
+        raise ConfigurationError(f"{name} must be a nonblank string without NUL.")
+    return value
+
+
+def _integer(value: object, name: str, minimum: int, maximum: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum or (
+        maximum is not None and value > maximum
+    ):
+        raise ConfigurationError(f"{name} must be an integer in the supported range.")
+    return value
+
+
+def _validate_environment(value: object) -> None:
+    if not isinstance(value, Mapping) or any(
+        not isinstance(key, str) or not key or "=" in key or "\x00" in key
+        or not isinstance(item, str) or "\x00" in item
+        for key, item in value.items()
+    ):
+        raise ConfigurationError("runner.environment must contain valid string environment entries.")
