@@ -16,6 +16,8 @@ from .config import RunnerSettings
 
 @dataclass(frozen=True, slots=True)
 class OutputEvent:
+    """A decoded chunk from one runner output pipe."""
+
     stream: Literal["stdout", "stderr"]
     chunk: str
 
@@ -27,7 +29,9 @@ ConsoleSink = Callable[[int, OutputEvent], Awaitable[None]]
 class Runner(Protocol):
     """Raw model runner boundary used by agents."""
 
-    async def run(self, prompt: str, *, emit: OutputSink) -> str: ...
+    async def run(self, prompt: str, *, emit: OutputSink) -> str:
+        """Call the configured model and emit raw output before returning its final text."""
+        ...
 
 
 class Agent(Protocol):
@@ -38,7 +42,9 @@ class Agent(Protocol):
     each call.
     """
 
-    async def run(self, prompt: str, *, emit: OutputSink) -> str: ...
+    async def run(self, prompt: str, *, emit: OutputSink) -> str:
+        """Perform an agent's work for one job attempt."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +62,7 @@ class AgentProcRunner:
     """Translate the pinned Agent Proc runner API to the server's output boundary."""
 
     def __init__(self, settings: RunnerSettings, environment: Mapping[str, str]) -> None:
+        """Build a provider adapter from the selected startup profile."""
         if settings.provider == "claude":
             runner, config = ClaudeRunner, ClaudeRunnerConfig
         elif settings.provider == "codex":
@@ -69,6 +76,7 @@ class AgentProcRunner:
         ))
 
     async def run(self, prompt: str, *, emit: OutputSink) -> str:
+        """Adapt raw CLI output to server events and return the final response."""
         # Keep provider-specific events on the adapter side. The dispatcher
         # sees only decoded pipes and writes the authoritative result once.
         def on_stream(event: LLMRunnerStreamEvent) -> None:

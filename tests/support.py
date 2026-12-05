@@ -21,6 +21,8 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 @dataclass(slots=True)
 class Run:
+    """A gated fake run with scripted output, completion, and cancellation."""
+
     result: str = "final"
     action: Exception | None = None
     before: asyncio.Event = field(default_factory=asyncio.Event)
@@ -31,11 +33,13 @@ class Run:
     events: asyncio.Queue[tuple[OutputEvent, asyncio.Event] | None] = field(default_factory=asyncio.Queue)
 
     async def emit(self, stream: Literal["stdout", "stderr"], text: str) -> None:
+        """Enqueue one output event and wait for the fake runner to see it."""
         emitted = asyncio.Event()
         self.events.put_nowait((OutputEvent(stream, text), emitted))
         await wait(emitted)
 
     def release(self) -> None:
+        """Tell the fake runner to return or raise its scripted outcome."""
         self.events.put_nowait(None)
 
 
@@ -43,17 +47,20 @@ class ControlledRunner:
     """Run scripted attempts in submission-independent order."""
 
     def __init__(self) -> None:
+        """Create per-prompt scripts and counters for observed overlap."""
         self.scripts: dict[str, deque[Run]] = defaultdict(deque)
         self.calls: list[str] = []
         self.active = 0
         self.max_active = 0
 
     def script(self, prompt: str, *, result: str = "final", error: Exception | None = None) -> Run:
+        """Queue one controllable attempt for the given prompt."""
         run = Run(result=result, action=error)
         self.scripts[prompt].append(run)
         return run
 
     async def run(self, prompt: str, *, emit: OutputSink) -> str:
+        """Run the next script for this prompt, or echo unscripted input."""
         self.calls.append(prompt)
         self.active += 1
         self.max_active = max(self.active, self.max_active)

@@ -38,18 +38,36 @@ _OPERATION_STATUS = {
 class JobService(Protocol):
     """Shared job service exposed through FastAPI dependency injection."""
 
-    async def submit(self, *, agent: str, prompt: str) -> Job: ...
-    async def read(self, job_id: int) -> Job: ...
-    async def list_jobs(self, *, filters: JobFilters, limit: int, before_id: int | None) -> JobPage: ...
-    async def cancel(self, job_id: int) -> Job: ...
-    async def retry(self, job_id: int) -> Job: ...
+    async def submit(self, *, agent: str, prompt: str) -> Job:
+        """Queue a job for the named agent and return its initial state."""
+        ...
+
+    async def read(self, job_id: int) -> Job:
+        """Return the current state of an existing job."""
+        ...
+
+    async def list_jobs(self, *, filters: JobFilters, limit: int, before_id: int | None) -> JobPage:
+        """Return one filtered page of jobs, newest first."""
+        ...
+
+    async def cancel(self, job_id: int) -> Job:
+        """Cancel a pending job before its agent starts."""
+        ...
+
+    async def retry(self, job_id: int) -> Job:
+        """Requeue a failed job under its original ID."""
+        ...
 
 
 class PromptRequest(BaseModel):
+    """Text input accepted by the prompt submission route."""
+
     prompt: str
 
 
 class JobResponse(BaseModel):
+    """The success envelope for job data returned by HTTP routes."""
+
     success: Literal[True]
     result: dict[str, object]
 
@@ -58,6 +76,7 @@ class PublicHTTPError(HTTPException):
     """An error whose fixed message and code can be returned to clients."""
 
     def __init__(self, status: int, code: str, message: str) -> None:
+        """Attach a public error code and message to an HTTP status."""
         super().__init__(status, detail=message)
         self.code = code
 
@@ -74,10 +93,12 @@ class RequestPolicy:
     """Authenticate every HTTP request before routing or reading a body."""
 
     def __init__(self, app: ASGIApp, *, max_body_bytes: int) -> None:
+        """Wrap an ASGI app with the server's request body limit."""
         self._app = app
         self._max_body_bytes = max_body_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Enforce HTTP authentication and body limits without blocking lifespan events."""
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return

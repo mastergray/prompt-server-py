@@ -47,13 +47,17 @@ class SQLitePromptStore(PromptStore):
     """
 
     def __init__(self, path: Path) -> None:
+        """Save the database path without opening a connection yet."""
         self._path = path
         self._connection: sqlite3.Connection | None = None
         self._lock = asyncio.Lock()
 
-    # Connection lifecycle and startup recovery
+    #############################################
+    # Connection lifecycle and startup recovery #
+    #############################################
 
     async def __aenter__(self) -> Self:
+        """Open the connection outside the event loop without recovering jobs."""
         async with self._lock:
             if self._connection is not None:
                 raise RuntimeError("The SQLite store is already open.")
@@ -67,6 +71,7 @@ class SQLitePromptStore(PromptStore):
     async def __aexit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None,
     ) -> None:
+        """Close the connection after any current operation releases the lock."""
         async with self._lock:
             await _in_thread(self._close)
 
@@ -83,9 +88,12 @@ class SQLitePromptStore(PromptStore):
 
         await self._run(recover, write=True)
 
-    # Job creation and lookup
+    ###########################
+    # Job creation and lookup #
+    ###########################
 
     async def create(self, prompt: str, *, agent: str) -> Job:
+        """Insert a pending job and allocate its queue sequence in one transaction."""
         def create_job(db: sqlite3.Connection) -> Job:
             cursor = db.execute(
                 """INSERT INTO jobs(prompt, agent, status, created_at, enqueue_sequence)
@@ -98,11 +106,13 @@ class SQLitePromptStore(PromptStore):
         return await self._run(create_job, write=True)
 
     async def get(self, job_id: int) -> Job | None:
+        """Read a committed snapshot for the given ID."""
         return await self._run(lambda db: _read(db, job_id))
 
     async def list_jobs(
         self, *, filters: JobFilters, limit: int, before_id: int | None = None,
     ) -> JobPage:
+        """Filter and page committed rows using a descending job-ID boundary."""
         if limit < 1:
             raise ValueError("The page limit must be positive.")
         clauses: list[str] = []
@@ -133,9 +143,12 @@ class SQLitePromptStore(PromptStore):
 
         return await self._run(read_page)
 
-    # Claims and attempt writes
+    #############################
+    # Claims and attempt writes #
+    #############################
 
     async def claim_next(self) -> Job | None:
+        """Select and claim the oldest pending row in one write transaction."""
         def claim(db: sqlite3.Connection) -> Job | None:
             row = db.execute(
                 "SELECT id FROM jobs WHERE status = 'PENDING' ORDER BY enqueue_sequence LIMIT 1",
@@ -151,6 +164,7 @@ class SQLitePromptStore(PromptStore):
         return await self._run(claim, write=True)
 
     async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
+        """Append a chunk only if the active row still matches the attempt sequence."""
         def append(db: sqlite3.Connection) -> bool:
             return db.execute(
                 """UPDATE jobs SET response = response || ?
@@ -163,6 +177,7 @@ class SQLitePromptStore(PromptStore):
     async def finish(
         self, job_id: int, attempt: int, *, response: str | None = None, error: JobError | None = None,
     ) -> bool:
+        """Commit the matching attempt's result or error and finish time."""
         if (response is None) == (error is None):
             raise ValueError("Provide either a response or an error.")
 
@@ -179,9 +194,12 @@ class SQLitePromptStore(PromptStore):
 
         return await self._run(finish_attempt, write=True)
 
-    # Cancellation and retry
+    ##########################
+    # Cancellation and retry #
+    ##########################
 
     async def cancel_pending(self, job_id: int) -> Job:
+        """Check that a row is pending and cancel it in one transaction."""
         def cancel(db: sqlite3.Connection) -> Job:
             job = _require(db, job_id)
             if job.status is not JobStatus.PENDING:
@@ -192,6 +210,7 @@ class SQLitePromptStore(PromptStore):
         return await self._run(cancel, write=True)
 
     async def retry_failed(self, job_id: int) -> Job:
+        """Reset a failed row and allocate a new queue position without changing its ID."""
         def retry(db: sqlite3.Connection) -> Job:
             job = _require(db, job_id)
             if job.status is not JobStatus.ERROR:
@@ -206,9 +225,12 @@ class SQLitePromptStore(PromptStore):
 
         return await self._run(retry, write=True)
 
-    # Connection and transaction helpers
+    ######################################
+    # Connection and transaction helpers #
+    ######################################
 
     def _connect(self) -> None:
+        """Open the database, configure WAL, and initialize the schema if needed."""
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             db = sqlite3.connect(self._path, timeout=0.25, isolation_level=None, check_same_thread=False)
@@ -227,11 +249,13 @@ class SQLitePromptStore(PromptStore):
             raise StoreUnavailable("Cannot open the SQLite job database.") from exc
 
     def _close(self) -> None:
+        """Close the connection and clear the reference while the store is locked."""
         if self._connection is not None:
             self._connection.close()
             self._connection = None
 
     async def _run(self, operation: Callable[[sqlite3.Connection], _T], *, write: bool = False) -> _T:
+        """Serialize connection access and commit writes before returning their results."""
         async with self._lock:
             connection = self._connection
             if connection is None:

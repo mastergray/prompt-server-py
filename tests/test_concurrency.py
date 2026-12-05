@@ -189,9 +189,12 @@ async def test_failed_terminal_write_pauses_new_claims_even_after_another_slot_f
     first_id: int
 
     class FailingFinish(MemoryPromptStore):
+        """Block one job's terminal writes while allowing other jobs to finish."""
+
         async def finish(
             self, job_id: int, attempt: int, *, response: str | None = None, error: JobError | None = None,
         ) -> bool:
+            """Simulate an unavailable store for the first job until released."""
             if job_id == first_id and not writable.is_set():
                 failure_seen.set()
                 raise StoreUnavailable("cannot persist first result yet")

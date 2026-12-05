@@ -277,7 +277,10 @@ async def test_invalid_queries_use_error_envelope(params: dict[str, str | int]) 
 
 async def test_unavailable_store_does_not_acknowledge_submission() -> None:
     class Unavailable(MemoryPromptStore):
+        """Simulate a store that cannot persist submitted jobs."""
+
         async def create(self, prompt: str, *, agent: str) -> Job:
+            """Fail the write with a diagnostic that must stay out of HTTP responses."""
             raise StoreUnavailable("sensitive diagnostics")
 
     runner = ControlledRunner()

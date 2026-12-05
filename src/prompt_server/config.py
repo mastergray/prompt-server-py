@@ -27,6 +27,7 @@ class RunnerSettings:
     command: str | None = None
 
     def __post_init__(self) -> None:
+        """Fill in provider defaults without overriding explicit command or model settings."""
         # Apply the same provider defaults to JSON and programmatic settings.
         # Leaving the Codex model unset lets the Codex CLI resolve it.
         if self.command is None:

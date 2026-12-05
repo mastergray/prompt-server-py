@@ -49,6 +49,8 @@ RouteHandler = Callable[..., object]
 
 @dataclass(frozen=True, slots=True)
 class _Route:
+    """A deferred FastAPI route registration and its options."""
+
     method: str
     path: str
     handler: RouteHandler
@@ -67,6 +69,7 @@ class PromptServer:
         console_sink: ConsoleSink | None = None,
         output_buffer_capacity: int = 64,
     ) -> None:
+        """Initialize the server configuration and an empty agent and route registry."""
         if (
             not isinstance(output_buffer_capacity, int) or isinstance(output_buffer_capacity, bool)
             or output_buffer_capacity < 1
@@ -80,7 +83,9 @@ class PromptServer:
         self._agents: dict[str, AgentFactory] = {}
         self._routes: dict[tuple[str, str], _Route] = {}
 
-    # Agent and route registration
+    ################################
+    # Agent and route registration #
+    ################################
 
     def agent(self, name: str, factory: AgentFactory) -> Self:
         """Register an agent to be constructed once per startup."""
@@ -92,27 +97,36 @@ class PromptServer:
         return self
 
     def GET(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        """Register a GET handler and return the server for chaining."""
         return self._route("GET", path, handler, options)
 
     def POST(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        """Register a POST handler and return the server for chaining."""
         return self._route("POST", path, handler, options)
 
     def PUT(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        """Register a PUT handler and return the server for chaining."""
         return self._route("PUT", path, handler, options)
 
     def PATCH(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        """Register a PATCH handler and return the server for chaining."""
         return self._route("PATCH", path, handler, options)
 
     def DELETE(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        """Register a DELETE handler and return the server for chaining."""
         return self._route("DELETE", path, handler, options)
 
     def HEAD(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        """Register a HEAD handler and return the server for chaining."""
         return self._route("HEAD", path, handler, options)
 
     def OPTIONS(self, path: str, handler: RouteHandler, **options: object) -> Self:
+        """Register an OPTIONS handler and return the server for chaining."""
         return self._route("OPTIONS", path, handler, options)
 
-    # Application lifecycle
+    #########################
+    # Application lifecycle #
+    #########################
 
     def build(self) -> FastAPI:
         """Create a FastAPI app without opening a listening socket."""
@@ -173,9 +187,12 @@ class PromptServer:
             timeout_graceful_shutdown=1,
         )
 
-    # Internal setup
+    ##################
+    # Internal setup #
+    ##################
 
     async def _open_store(self, resources: AsyncExitStack) -> PromptStore:
+        """Open the selected store and recover abandoned durable attempts."""
         if self._store_factory is not None:
             return self._store_factory()
         if self._settings.store_backend == "memory":
@@ -187,6 +204,7 @@ class PromptServer:
         return store
 
     def _route(self, method: str, path: str, handler: RouteHandler, options: dict[str, object]) -> Self:
+        """Record a route while rejecting duplicate method and path pairs."""
         key = (method, path)
         if key in self._routes:
             raise ConfigurationError(f"The {method} route {path!r} is already registered.")

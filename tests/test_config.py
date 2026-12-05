@@ -145,7 +145,10 @@ def test_cli_loads_named_config_once_and_launches(tmp_path: Path, monkeypatch: p
     calls: list[object] = []
 
     class Stub:
+        """Record CLI dispatch without opening a network socket."""
+
         def launch(self) -> None:
+            """Record that the CLI reached the launch step."""
             calls.append("launch")
 
     def fake_load(arg: Path) -> ServerSettings:

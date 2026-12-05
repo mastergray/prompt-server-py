@@ -23,12 +23,15 @@ _T = TypeVar("_T")
 
 @dataclass(frozen=True, slots=True)
 class Event:
+    """A named, job-scoped SSE payload and its terminal marker."""
+
     job_id: int
     name: str
     data: dict[str, object]
     terminal: bool = False
 
     def encode(self) -> str:
+        """Serialize the event as one SSE frame terminated by a blank line."""
         payload = json.dumps(self.data, separators=(",", ":"))
         return f"event: {self.name}\ndata: {payload}\n\n"
 
@@ -58,6 +61,7 @@ class JobEvents:
     """Coordinate committed mutations with snapshot reads, never socket writes."""
 
     def __init__(self, store: PromptStore) -> None:
+        """Initialize the subscription registry and shared commit boundary."""
         self._store = store
         # Subscription must see each change either in its snapshot or as an
         # event. Reads for ordinary HTTP detail don't register a listener.
@@ -65,7 +69,9 @@ class JobEvents:
         self._subscribers: dict[int, set[asyncio.Queue[Event | None]]] = {}
         self._closed = False
 
-    # Committed writes and subscriptions
+    ######################################
+    # Committed writes and subscriptions #
+    ######################################
 
     async def commit(
         self, operation: Callable[[], Awaitable[_T]], project: Callable[[_T], Event | None],
@@ -110,7 +116,9 @@ class JobEvents:
                 self._subscribers.setdefault(job_id, set()).add(queue)
             return JobEventResponse(self, snapshot, queue)
 
-    # Subscription cleanup
+    ########################
+    # Subscription cleanup #
+    ########################
 
     def close(self) -> None:
         """End streams still open after the dispatcher has shut down."""
@@ -121,15 +129,19 @@ class JobEvents:
         self._subscribers.clear()
 
     def leave(self, job_id: int, queue: asyncio.Queue[Event | None]) -> None:
+        """Remove one subscriber without affecting its job or other listeners."""
         listeners = self._subscribers.get(job_id)
         if listeners is not None:
             listeners.discard(queue)
             if not listeners:
                 del self._subscribers[job_id]
 
-    # Subscriber queue helpers
+    ############################
+    # Subscriber queue helpers #
+    ############################
 
     def _publish(self, event: Event) -> None:
+        """Queue an event without waiting for subscribers to read it."""
         for queue in tuple(self._subscribers.get(event.job_id, ())):
             try:
                 queue.put_nowait(event)
@@ -143,8 +155,13 @@ class JobEvents:
                     # The old listener already has its terminal event queued.
                     self.leave(event.job_id, queue)
 
+    ##################
+    # Static methods #
+    ##################
+
     @staticmethod
     def _end(queue: asyncio.Queue[Event | None]) -> None:
+        """Discard buffered frames and signal that the subscriber should close."""
         while not queue.empty():
             queue.get_nowait()
         queue.put_nowait(None)
@@ -154,6 +171,7 @@ class JobEventResponse(StreamingResponse):
     """Unregister the listener even when the HTTP client disconnects mid-send."""
 
     def __init__(self, hub: JobEvents, snapshot: Event, queue: asyncio.Queue[Event | None] | None) -> None:
+        """Build the SSE response from a snapshot and optional live queue."""
         super().__init__(
             self._frames(snapshot, queue), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -163,14 +181,20 @@ class JobEventResponse(StreamingResponse):
         self._queue = queue
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve the HTTP stream and unregister it when the response ends."""
         try:
             await super().__call__(scope, receive, send)
         finally:
             if self._queue is not None:
                 self._hub.leave(self._job_id, self._queue)
 
+    ##################
+    # Static methods #
+    ##################
+
     @staticmethod
     async def _frames(snapshot: Event, queue: asyncio.Queue[Event | None] | None) -> AsyncIterator[str]:
+        """Yield the snapshot, queued updates, and idle comments until the stream ends."""
         yield snapshot.encode()
         if queue is None:
             return

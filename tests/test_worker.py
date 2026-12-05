@@ -70,9 +70,12 @@ async def test_fifo_slot_is_held_until_output_and_final_write_settle() -> None:
     in_finish, allow_finish = asyncio.Event(), asyncio.Event()
 
     class GatedTerminalStore(MemoryPromptStore):
+        """Hold the first terminal write to check that its slot remains occupied."""
+
         async def finish(
             self, job_id: int, attempt: int, *, response: str | None = None, error: JobError | None = None,
         ) -> bool:
+            """Wait at the first finish call before committing it."""
             if not in_finish.is_set():
                 in_finish.set()
                 await wait(allow_finish)
@@ -120,7 +123,10 @@ async def test_output_write_failure_stops_runner_and_does_not_print_failed_chunk
     first_print = asyncio.Event()
 
     class OutputFailure(MemoryPromptStore):
+        """Simulate a storage failure on one specific stdout chunk."""
+
         async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
+            """Reject the specified chunk and store all other chunks normally."""
             if chunk == "lost write":
                 raise StoreUnavailable("private output failure")
             return await super().append_response(job_id, attempt, chunk)
@@ -153,9 +159,12 @@ async def test_terminal_write_failure_pauses_dispatch_then_saves_without_rerun()
     attempted_ids: list[int] = []
 
     class FlakyTerminalStore(MemoryPromptStore):
+        """Simulate terminal writes failing until the backing store recovers."""
+
         async def finish(
             self, job_id: int, attempt: int, *, response: str | None = None, error: JobError | None = None,
         ) -> bool:
+            """Fail and notify the test until terminal writes are allowed again."""
             attempted_ids.append(job_id)
             if not writable.is_set():
                 first_write_failed.set()

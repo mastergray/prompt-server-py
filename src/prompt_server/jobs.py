@@ -18,6 +18,7 @@ class Jobs:
         self, store: PromptStore, agents: Mapping[str, Agent], dispatcher: Dispatcher,
         max_prompt_bytes: int, events: JobEvents,
     ) -> None:
+        """Bind the shared store, agent registry, dispatcher, and event publisher."""
         self._store = store
         self._agents = agents
         self._dispatcher = dispatcher
@@ -25,9 +26,12 @@ class Jobs:
         self._events = events
         self._accepting = True
 
-    # Startup and shutdown
+    ########################
+    # Startup and shutdown #
+    ########################
 
     def stop_accepting(self) -> None:
+        """Reject mutations once the application begins shutting down."""
         self._accepting = False
 
     async def validate_pending_agents(self) -> None:
@@ -47,7 +51,9 @@ class Jobs:
             names = ", ".join(repr(name) for name in sorted(missing))
             raise ConfigurationError(f"Pending jobs reference unregistered agents: {names}.")
 
-    # Public job operations
+    #########################
+    # Public job operations #
+    #########################
 
     async def submit(self, *, agent: str, prompt: str) -> Job:
         """Persist a pending job and wake the dispatcher without running the agent inline."""
@@ -68,15 +74,18 @@ class Jobs:
             self._dispatcher.notify()
 
     async def read(self, job_id: int) -> Job:
+        """Read the latest snapshot or raise the public not-found error."""
         job = await self._store.get(job_id)
         if job is None:
             raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
         return job
 
     async def list_jobs(self, *, filters: JobFilters, limit: int, before_id: int | None) -> JobPage:
+        """Read a page from the store using the caller's filters and ID boundary."""
         return await self._store.list_jobs(filters=filters, limit=limit, before_id=before_id)
 
     async def cancel(self, job_id: int) -> Job:
+        """Cancel pending work and publish the committed status change."""
         self._ensure_accepting()
         return await self._events.commit(lambda: self._store.cancel_pending(job_id), status_event)
 
@@ -94,12 +103,16 @@ class Jobs:
         finally:
             self._dispatcher.notify()
 
-    # Service guards
+    ##################
+    # Service guards #
+    ##################
 
     def _require_agent(self, name: str) -> None:
+        """Reject a submission or retry whose assigned agent is unavailable."""
         if name not in self._agents:
             raise JobOperationError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
 
     def _ensure_accepting(self) -> None:
+        """Prevent new job mutations from starting during shutdown."""
         if not self._accepting:
             raise StoreUnavailable("The job service is shutting down.")

@@ -29,6 +29,7 @@ class Stream:
     """Read the app's ASGI response as it is sent, not after it closes."""
 
     def __init__(self, app: FastAPI, job_id: int, *, block_body: asyncio.Event | None = None) -> None:
+        """Open a test ASGI request with optional backpressure on its response body."""
         path = f"/prompt/{job_id}/events"
         self._app = app
         self._scope = {
@@ -45,6 +46,7 @@ class Stream:
         self._task = asyncio.create_task(self._app(self._scope, self._receive, self._send))
 
     async def _receive(self) -> Message:
+        """Send the request once, then wait for the test to disconnect."""
         if not self._received_request:
             self._received_request = True
             return {"type": "http.request", "body": b"", "more_body": False}
@@ -52,6 +54,7 @@ class Stream:
         return {"type": "http.disconnect"}
 
     async def _send(self, message: Message) -> None:
+        """Capture response headers and body frames as the application sends them."""
         if message["type"] == "http.response.start":
             self._headers.set_result(message)
             return
@@ -63,6 +66,7 @@ class Stream:
             self._body.put_nowait(None)
 
     async def start(self) -> None:
+        """Wait for the handshake and validate the SSE response headers."""
         message = await asyncio.wait_for(self._headers, 3)
         assert message["status"] == 200
         headers = dict(message["headers"])
@@ -70,9 +74,11 @@ class Stream:
         assert headers[b"cache-control"] == b"no-cache"
 
     async def frame(self) -> bytes | None:
+        """Read the next frame or the end-of-response marker."""
         return await asyncio.wait_for(self._body.get(), 3)
 
     async def event(self, name: str) -> dict[str, Any]:
+        """Require a named event and decode its JSON payload."""
         frame = await self.frame()
         assert frame is not None and frame.endswith(b"\n\n")
         lines = frame.decode("utf-8").splitlines()
@@ -81,6 +87,7 @@ class Stream:
         return json.loads(lines[1].removeprefix("data: "))
 
     async def close(self) -> None:
+        """Simulate disconnect and wait for the ASGI request to finish."""
         self._disconnect.set()
         if self._block_body is not None:
             self._block_body.set()
@@ -189,7 +196,10 @@ async def test_subscribing_during_a_commit_has_no_snapshot_duplicate() -> None:
     committed, return_write = asyncio.Event(), asyncio.Event()
 
     class PauseAfterWrite(MemoryPromptStore):
+        """Hold a committed append before returning so a subscriber can race it."""
+
         async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
+            """Pause the chosen chunk between storage and event publication."""
             saved = await super().append_response(job_id, attempt, chunk)
             if chunk == "in progress":
                 committed.set()
@@ -223,7 +233,10 @@ async def test_commit_during_snapshot_read_is_delivered_after_the_snapshot() -> 
     gate_reads = False
 
     class PauseSnapshot(MemoryPromptStore):
+        """Hold a snapshot after reading it so an output write can race subscription."""
+
         async def get(self, job_id: int) -> Job | None:
+            """Return the captured snapshot only after the test releases the read."""
             saved = await super().get(job_id)
             if gate_reads and not read_begun.is_set():
                 read_begun.set()
@@ -253,7 +266,10 @@ async def test_commit_during_snapshot_read_is_delivered_after_the_snapshot() -> 
 
 async def test_unsaved_chunk_is_not_published() -> None:
     class BrokenWrite(MemoryPromptStore):
+        """Fail stdout persistence to test that unsaved data stays out of SSE."""
+
         async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
+            """Reject the append before any state changes."""
             raise StoreUnavailable("not committed")
 
     runner = ControlledRunner()

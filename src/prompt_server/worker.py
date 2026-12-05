@@ -25,6 +25,8 @@ _CONSOLE_LOCK = Lock()
 
 @dataclass(frozen=True, slots=True)
 class Outcome:
+    """The final response or public error to persist for an attempt."""
+
     response: str | None = None
     error: JobError | None = None
 
@@ -33,12 +35,14 @@ class OutputHandoff:
     """Move raw events from the sync observer to a single async consumer."""
 
     def __init__(self, capacity: int) -> None:
+        """Set up a bounded event buffer with separate readiness and overflow signals."""
         self.queue: asyncio.Queue[OutputEvent] = asyncio.Queue(maxsize=capacity)
         self.ready = asyncio.Event()
         self.overflow = asyncio.Event()
         self.closed = False
 
     def emit(self, event: OutputEvent) -> None:
+        """Hand a raw event to the consumer without blocking the runner callback."""
         if self.closed or self.overflow.is_set():
             return
         try:
@@ -50,6 +54,7 @@ class OutputHandoff:
             self.ready.set()
 
     def close(self) -> None:
+        """Stop accepting events and wake the consumer to drain the buffer."""
         self.closed = True
         self.ready.set()
 
@@ -72,6 +77,7 @@ class Dispatcher:
         self, store: PromptStore, agents: Mapping[str, Agent], console: ConsoleSink, capacity: int,
         events: JobEvents, *, max_concurrent_jobs: int = 1,
     ) -> None:
+        """Initialize the dispatcher, its slot limit, and its shutdown signals."""
         self._store = store
         self._agents = agents
         self._console = console
@@ -85,9 +91,12 @@ class Dispatcher:
         self._interrupt = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
-    # Dispatcher controls
+    #######################
+    # Dispatcher controls #
+    #######################
 
     def start(self) -> None:
+        """Start the FIFO claim coordinator in the application event loop."""
         self._task = asyncio.create_task(self._dispatch(), name="prompt-server dispatcher")
 
     async def stop(self, grace_ms: int) -> None:
@@ -105,11 +114,15 @@ class Dispatcher:
         await self._task
 
     def notify(self) -> None:
+        """Wake the coordinator after a submission or retry makes work available."""
         self._wake.set()
 
-    # Claim scheduling and slots
+    ##############################
+    # Claim scheduling and slots #
+    ##############################
 
     async def _dispatch(self) -> None:
+        """Claim jobs in order whenever a slot is free and storage permits it."""
         # One coordinator owns FIFO claims. Its task group keeps attempt
         # tasks alive through cleanup, even after the claim loop stops.
         claim_failed = False
@@ -138,6 +151,7 @@ class Dispatcher:
                 task.add_done_callback(self._release_slot)
 
     async def _claim_next(self) -> Job | None:
+        """Check shutdown and storage gates before asking the store to claim a job."""
         # Another attempt can fail its terminal write while this claim waits
         # for the commit boundary. Recheck both gates before touching the store.
         if self._stop.is_set() or self._terminal_blockers:
@@ -145,14 +159,18 @@ class Dispatcher:
         return await self._store.claim_next()
 
     def _release_slot(self, task: asyncio.Task[None]) -> None:
+        """Return a completed attempt's slot to the scheduler."""
         # This runs after the entire attempt task, not just after the CLI
         # exits. Output drains and terminal persistence still occupy a slot.
         self._active.discard(task)
         self._wake.set()
 
-    # Attempt execution and output
+    ################################
+    # Attempt execution and output #
+    ################################
 
     async def _run_claim(self, job: Job) -> None:
+        """Resolve the assigned agent, run the claim, and persist its outcome."""
         agent = self._agents.get(job.agent)
         if self._stop.is_set():
             outcome = Outcome(error=_INTERRUPTED)
@@ -164,6 +182,7 @@ class Dispatcher:
         await self._finish(job, outcome)
 
     async def _attempt(self, job: Job, agent: Agent) -> Outcome:
+        """Supervise one runner and its output consumer through cleanup."""
         # The runner callback cannot await. A separate consumer drains its
         # queue, while the attempt owns cancellation and waits for cleanup.
         handoff = OutputHandoff(self._capacity)
@@ -206,12 +225,14 @@ class Dispatcher:
             await asyncio.gather(producer, consumer, overflow, interrupt, return_exceptions=True)
 
     async def _produce(self, job: Job, agent: Agent, handoff: OutputHandoff) -> str:
+        """Run the agent and close its output handoff when it exits."""
         try:
             return await agent.run(job.prompt, emit=handoff.emit)
         finally:
             handoff.close()
 
     async def _consume(self, job: Job, handoff: OutputHandoff) -> None:
+        """Drain raw events, saving stdout before publishing or printing it."""
         while True:
             await handoff.ready.wait()
             while not handoff.queue.empty():
@@ -232,9 +253,12 @@ class Dispatcher:
                 return
             handoff.ready.clear()
 
-    # Terminal persistence and store retries
+    ##########################################
+    # Terminal persistence and store retries #
+    ##########################################
 
     async def _finish(self, job: Job, outcome: Outcome) -> None:
+        """Save the outcome, retrying the write rather than rerunning the job."""
         reported = False
         while True:
             try:
@@ -259,6 +283,7 @@ class Dispatcher:
                 return
 
     async def _save_terminal(self, job: Job, outcome: Outcome) -> bool:
+        """Attempt the terminal write and update the barrier on new claims."""
         # Update the claim barrier inside the same commit boundary. A claim
         # already waiting there must see a failed terminal write before it runs.
         key = (job.id, job.enqueue_sequence)
@@ -278,6 +303,7 @@ class Dispatcher:
         return saved
 
     async def _wait_for_store(self) -> None:
+        """Delay the next storage attempt unless shutdown starts first."""
         try:
             await asyncio.wait_for(self._stop.wait(), _STORE_RETRY_SECONDS)
         except TimeoutError:

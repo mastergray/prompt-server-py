@@ -33,11 +33,13 @@ class Compose:
     """Scope every operation to a fresh staging project."""
 
     def __init__(self) -> None:
+        """Create a project name that is isolated from other Compose stacks."""
         self._args = [
             "docker", "compose", "--file", str(COMPOSE_FILE), "--project-name", f"prompt-staging-{uuid4().hex[:12]}",
         ]
 
     def call(self, *args: str, timeout: int = 45) -> str:
+        """Run a Compose command against this project and return its stdout."""
         completed = subprocess.run(
             [*self._args, *args], cwd=ROOT, capture_output=True, text=True, timeout=timeout, check=False,
         )
@@ -45,11 +47,13 @@ class Compose:
         return completed.stdout.strip()
 
     def container(self) -> str:
+        """Read the running server container ID for replacement checks."""
         container = self.call("ps", "--quiet", "server")
         assert container
         return container
 
     def wait_until_ready(self) -> str:
+        """Wait until the authenticated HTTP API responds on its loopback port."""
         published = self.call("port", "server", "8000")
         assert published.startswith("127.0.0.1:"), published
         base_url = f"http://{published}"
@@ -65,6 +69,7 @@ class Compose:
         pytest.fail(self.call("logs", "--no-color", "server"))
 
     def saved_status_while_stopped(self, job_id: int) -> str:
+        """Inspect the persisted job without triggering startup recovery."""
         code = (
             "import asyncio, sys; "
             "from pathlib import Path; "

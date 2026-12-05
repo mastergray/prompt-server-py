@@ -16,9 +16,12 @@ from prompt_server.config import load_settings
 
 @dataclass(frozen=True, slots=True)
 class SummaryAgent:
+    """Turn a submitted prompt into a short summary using the configured runner."""
+
     context: AgentContext
 
     async def run(self, prompt: str, *, emit: OutputSink) -> str:
+        """Request a three-point summary while forwarding raw runner output."""
         # Work on a local string so one invocation doesn't change the
         # original stored prompt or the next job's input.
         task = f"Summarize the following text in three concise bullet points.\n\n{prompt}"

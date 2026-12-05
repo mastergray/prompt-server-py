@@ -12,6 +12,8 @@ from typing import Protocol
 
 
 class JobStatus(StrEnum):
+    """The states a job can occupy from submission to a terminal outcome."""
+
     PENDING = "PENDING"
     PROCESSING = "PROCESSING"
     DONE = "DONE"
@@ -27,12 +29,15 @@ class JobOperationError(ValueError):
     """The requested transition is not permitted."""
 
     def __init__(self, code: str, message: str) -> None:
+        """Pair a stable client error code with its public explanation."""
         super().__init__(message)
         self.code = code
 
 
 @dataclass(frozen=True, slots=True)
 class JobError:
+    """The public error saved for a failed attempt."""
+
     code: str
     message: str
 
@@ -55,6 +60,8 @@ class Job:
 
 @dataclass(frozen=True, slots=True)
 class JobFilters:
+    """Optional status, error-code, and creation-time constraints on job lists."""
+
     statuses: frozenset[JobStatus] = field(default_factory=frozenset)
     error_code: str | None = None
     created_from: datetime | None = None
@@ -63,6 +70,8 @@ class JobFilters:
 
 @dataclass(frozen=True, slots=True)
 class JobPage:
+    """An ordered page of snapshots and the ID boundary for the next read."""
+
     items: tuple[Job, ...]
     next_before_id: int | None
 
@@ -74,13 +83,28 @@ class PromptStore(Protocol):
     output and finish writes made with the old attempt sequence.
     """
 
-    async def create(self, prompt: str, *, agent: str) -> Job: ...
-    async def get(self, job_id: int) -> Job | None: ...
+    async def create(self, prompt: str, *, agent: str) -> Job:
+        """Persist a new pending job with its prompt and assigned agent."""
+        ...
+
+    async def get(self, job_id: int) -> Job | None:
+        """Read a job snapshot, or return None when the ID is absent."""
+        ...
+
     async def list_jobs(
         self, *, filters: JobFilters, limit: int, before_id: int | None = None
-    ) -> JobPage: ...
-    async def claim_next(self) -> Job | None: ...
-    async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool: ...
+    ) -> JobPage:
+        """Read one page of matching jobs below an optional exclusive ID boundary."""
+        ...
+
+    async def claim_next(self) -> Job | None:
+        """Atomically move the oldest pending job into processing."""
+        ...
+
+    async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
+        """Append stdout when the specified attempt still owns the job."""
+        ...
+
     async def finish(
         self,
         job_id: int,
@@ -88,15 +112,24 @@ class PromptStore(Protocol):
         *,
         response: str | None = None,
         error: JobError | None = None,
-    ) -> bool: ...
-    async def cancel_pending(self, job_id: int) -> Job: ...
-    async def retry_failed(self, job_id: int) -> Job: ...
+    ) -> bool:
+        """Save a terminal result or error for the specified active attempt."""
+        ...
+
+    async def cancel_pending(self, job_id: int) -> Job:
+        """Mark a job cancelled only if it has not been claimed."""
+        ...
+
+    async def retry_failed(self, job_id: int) -> Job:
+        """Return a failed job to the tail of the queue with a fresh attempt sequence."""
+        ...
 
 
 class MemoryPromptStore(PromptStore):
     """Serialize transitions and return immutable snapshots."""
 
     def __init__(self) -> None:
+        """Initialize empty history, a FIFO queue, and their shared lock."""
         self._lock = Lock()
         self._jobs: dict[int, Job] = {}
         self._pending: deque[int] = deque()
@@ -105,9 +138,12 @@ class MemoryPromptStore(PromptStore):
         self._ids = count(1)
         self._attempts = count(1)
 
-    # Job creation and lookup
+    ###########################
+    # Job creation and lookup #
+    ###########################
 
     async def create(self, prompt: str, *, agent: str) -> Job:
+        """Add a new snapshot to history and enqueue its ID."""
         async with self._lock:
             job = Job(
                 id=next(self._ids), prompt=prompt, agent=agent, status=JobStatus.PENDING,
@@ -119,12 +155,14 @@ class MemoryPromptStore(PromptStore):
             return job
 
     async def get(self, job_id: int) -> Job | None:
+        """Return the latest stored snapshot if the ID exists."""
         async with self._lock:
             return self._jobs.get(job_id)
 
     async def list_jobs(
         self, *, filters: JobFilters, limit: int, before_id: int | None = None
     ) -> JobPage:
+        """Scan matching snapshots in descending ID order under the store lock."""
         if limit < 1:
             raise ValueError("The page limit must be positive.")
         async with self._lock:
@@ -140,9 +178,12 @@ class MemoryPromptStore(PromptStore):
                 items.append(job)
             return JobPage(tuple(items), None)
 
-    # Claims and attempt writes
+    #############################
+    # Claims and attempt writes #
+    #############################
 
     async def claim_next(self) -> Job | None:
+        """Remove the queue head and mark it processing in the same lock scope."""
         async with self._lock:
             if not self._pending:
                 return None
@@ -152,6 +193,7 @@ class MemoryPromptStore(PromptStore):
             return job
 
     async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
+        """Replace the active snapshot with one that includes the new chunk."""
         async with self._lock:
             job = self._active(job_id, attempt)
             if job is None:
@@ -167,6 +209,7 @@ class MemoryPromptStore(PromptStore):
         response: str | None = None,
         error: JobError | None = None,
     ) -> bool:
+        """Finish the matching active attempt and record its final snapshot."""
         if (response is None) == (error is None):
             raise ValueError("Provide either a response or an error.")
         async with self._lock:
@@ -182,9 +225,12 @@ class MemoryPromptStore(PromptStore):
             )
             return True
 
-    # Cancellation and retry
+    ##########################
+    # Cancellation and retry #
+    ##########################
 
     async def cancel_pending(self, job_id: int) -> Job:
+        """Remove a pending ID from the queue and save its cancellation."""
         async with self._lock:
             job = self._require(job_id)
             if job.status is not JobStatus.PENDING:
@@ -195,6 +241,7 @@ class MemoryPromptStore(PromptStore):
             return cancelled
 
     async def retry_failed(self, job_id: int) -> Job:
+        """Clear the failed attempt's state and enqueue the same job ID again."""
         async with self._lock:
             job = self._require(job_id)
             if job.status is not JobStatus.ERROR:
@@ -207,15 +254,19 @@ class MemoryPromptStore(PromptStore):
             self._pending.append(job_id)
             return pending
 
-    # Lookup guards
+    #################
+    # Lookup guards #
+    #################
 
     def _active(self, job_id: int, attempt: int) -> Job | None:
+        """Resolve an active attempt while the caller holds the store lock."""
         job = self._jobs.get(job_id)
         if job is not None and job.status is JobStatus.PROCESSING and job.enqueue_sequence == attempt:
             return job
         return None
 
     def _require(self, job_id: int) -> Job:
+        """Resolve a job or raise the public not-found error."""
         job = self._jobs.get(job_id)
         if job is None:
             raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
