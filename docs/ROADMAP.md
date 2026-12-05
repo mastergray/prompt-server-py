@@ -13,6 +13,8 @@ The [spec](spec.md) defines the server contract. This roadmap sets the implement
 | **4B. Live Sonnet concurrency qualification** | Run overlapping Claude Sonnet jobs on the local server. | Job output, final results, and SSE events stay isolated across overlapping live runs. |
 | **5. Second-runner qualification** | Run the same server acceptance scenarios with Codex after qualifying Claude Sonnet through serial execution, SSE, and concurrency. | Both runners satisfy the same server-visible behavior for output, final results, event delivery, deadlines, and cleanup. Tests do not depend on identical model prose. |
 
+Milestone 1B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.1.336 using the `sonnet` alias. The server saved the live response and displayed raw stdout. The Claude process was reaped both after a successful run and after shutdown interrupted a separate active run. No runtime code changed for qualification.
+
 ## Test strategy
 
 - Write the `PromptStore` contract tests first. They cover job identity, claim versus cancel, same-ID retry ordering, and filtering and pagination. Reuse them for SQLite rather than copying the expected behavior into a second suite.
