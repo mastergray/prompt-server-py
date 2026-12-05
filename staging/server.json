@@ -1,0 +1,7 @@
+{
+  "store": {"backend": "sqlite", "path": "/var/lib/prompt-server/jobs.db"},
+  "host": "0.0.0.0",
+  "bearer_token_env": "PROMPT_SERVER_STAGING_TOKEN",
+  "runner": {"command": "/app/staging/fake-claude"},
+  "shutdown_grace_ms": 0
+}

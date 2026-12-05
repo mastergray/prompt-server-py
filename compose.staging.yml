@@ -1,0 +1,15 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile.staging
+    init: true
+    ports:
+      - "127.0.0.1::8000"
+    environment:
+      PROMPT_SERVER_STAGING_TOKEN: local-staging-token
+    volumes:
+      - prompt-data:/var/lib/prompt-server
+
+volumes:
+  prompt-data:

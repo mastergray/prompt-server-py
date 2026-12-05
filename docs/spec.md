@@ -1,6 +1,6 @@
 # Prompt Server for Python
 
-**Status:** Milestones 1A and 1B verified. The default suite remains offline.
+**Status:** Milestones 1A, 1B, and 2 verified. The default suite remains offline.
 
 Prompt Server accepts text prompts over HTTP, queues them, and runs them through one configured LLM runner. The first milestone stores jobs in memory and sends live runner output to the server console. Clients can fetch the current response over HTTP. SQLite durability and Server-Sent Events (SSE) are separate later milestones.
 
@@ -146,7 +146,7 @@ Each page reflects the store at the time it is read. Jobs whose state changes be
 
 ## Configuration
 
-Start the service with `prompt-server --config /path/to/server.json`. Read and validate the UTF-8 JSON file once, before initializing the store or accepting requests. Resolve relative runner working-directory paths and, once SQLite is available, the database path from the config file's directory. Changes take effect on restart. Tests can supply the same settings through a typed config object.
+Start the service with `prompt-server --config /path/to/server.json`. Read and validate the UTF-8 JSON file once, before initializing the store or accepting requests. Resolve relative runner working-directory paths and the SQLite database path from the config file's directory. Changes take effect on restart. Tests can supply the same settings through a typed config object.
 
 ```json
 {

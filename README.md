@@ -45,6 +45,25 @@ Use the returned ID with `GET /prompt/{id}` to poll for the current response.
 requeues a failed job under the same ID. Jobs run one at a time. The in-memory
 store loses all jobs when the server restarts.
 
+### SQLite durability
+
+Memory is the default. To keep jobs across restarts, add a `store` setting
+to the JSON configuration:
+
+```json
+{
+  "bearer_token_env": "PROMPT_SERVER_TOKEN",
+  "store": {"backend": "sqlite", "path": "data/jobs.db"}
+}
+```
+
+The path is relative to the configuration file. Keep the database directory
+on a persistent filesystem, including SQLite's WAL sidecar files. Use one
+server process per database. At startup, pending jobs keep their queue
+position and any job left processing becomes `ERROR` with
+`PROMPT_INTERRUPTED`. Its saved output stays readable, and the server never
+retries it automatically.
+
 ## Extend and test
 
 `create_server(settings)` registers the built-in prompt routes. Chain
@@ -63,6 +82,20 @@ temporary local executable in place of the Claude CLI.
 
 The `PromptStore` contract suite is parameterized so SQLite can run the same
 cases in Milestone 2.
+
+### Docker restart staging
+
+With a local Docker daemon and Docker Compose available, run:
+
+```sh
+PROMPT_SERVER_DOCKER_STAGING=1 .venv/bin/python -m pytest -m docker_staging
+```
+
+Compose builds a local test image and exposes the server on a temporary
+loopback port. It uses a fake CLI and requires no model credentials. Each
+test replaces the container while keeping its SQLite named volume, then
+removes the temporary test project and volume. Image builds may need network
+access to fetch base images and locked dependencies. No image is published.
 
 ### Opt-in Sonnet qualification (1B)
 

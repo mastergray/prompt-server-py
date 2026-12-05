@@ -1,0 +1,12 @@
+*
+!Dockerfile.staging
+!pyproject.toml
+!uv.lock
+!LICENSE
+!src/
+!src/**
+!staging/
+!staging/server.json
+!staging/fake_claude.py
+**/__pycache__/
+**/*.egg-info/

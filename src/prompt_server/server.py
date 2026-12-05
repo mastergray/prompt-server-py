@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Self
 
@@ -38,6 +38,7 @@ from .api import (
 )
 from .config import ConfigurationError, ServerSettings, child_environment, read_token, validate_settings
 from .jobs import Jobs
+from .sqlite_store import SQLitePromptStore
 from .store import MemoryPromptStore, PromptStore
 from .worker import Dispatcher, print_output
 
@@ -72,7 +73,7 @@ class PromptServer:
             raise ConfigurationError("The output buffer capacity must be positive.")
         self._settings = settings
         self._runner_factory = runner_factory or AgentProcRunner
-        self._store_factory = store_factory or MemoryPromptStore
+        self._store_factory = store_factory
         self._console_sink = console_sink or print_output
         self._output_buffer_capacity = output_buffer_capacity
         self._agents: dict[str, AgentFactory] = {}
@@ -120,22 +121,23 @@ class PromptServer:
             runner = self._runner_factory(settings.runner, child_environment(settings))
             context = AgentContext(runner)
             agents = {name: factory(context) for name, factory in factories.items()}
-            store = self._store_factory()
-            dispatcher = Dispatcher(store, agents, self._console_sink, self._output_buffer_capacity)
-            jobs = Jobs(store, agents, dispatcher, settings.max_prompt_bytes)
-            await jobs.validate_pending_agents()
-            app.state.jobs = jobs
-            app.state.bearer_token = token
-            dispatcher.start()
-            try:
-                yield
-            finally:
-                jobs.stop_accepting()
-                app.state.bearer_token = None
+            async with AsyncExitStack() as resources:
+                store = await self._open_store(resources)
+                dispatcher = Dispatcher(store, agents, self._console_sink, self._output_buffer_capacity)
+                jobs = Jobs(store, agents, dispatcher, settings.max_prompt_bytes)
+                await jobs.validate_pending_agents()
+                app.state.jobs = jobs
+                app.state.bearer_token = token
+                dispatcher.start()
                 try:
-                    await dispatcher.stop(settings.shutdown_grace_ms)
+                    yield
                 finally:
-                    del app.state.jobs
+                    jobs.stop_accepting()
+                    app.state.bearer_token = None
+                    try:
+                        await dispatcher.stop(settings.shutdown_grace_ms)
+                    finally:
+                        del app.state.jobs
 
         app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
         app.add_middleware(RequestPolicy, max_body_bytes=settings.max_body_bytes)
@@ -147,6 +149,17 @@ class PromptServer:
     def launch(self) -> None:
         """Build and serve in a single process until shutdown."""
         uvicorn.run(self.build(), host=self._settings.host, port=self._settings.port, workers=1)
+
+    async def _open_store(self, resources: AsyncExitStack) -> PromptStore:
+        if self._store_factory is not None:
+            return self._store_factory()
+        if self._settings.store_backend == "memory":
+            return MemoryPromptStore()
+        path = self._settings.store_path
+        assert path is not None  # Checked before opening the app lifespan.
+        store = await resources.enter_async_context(SQLitePromptStore(path))
+        await store.recover_interrupted()
+        return store
 
     def _route(self, method: str, path: str, handler: RouteHandler, options: dict[str, object]) -> Self:
         key = (method, path)

@@ -1,4 +1,4 @@
-"""Milestone 1A startup configuration surface."""
+"""Startup configuration for the local Prompt Server."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ class ServerSettings:
     shutdown_grace_ms: int = 10_000
     max_body_bytes: int = 1_048_576
     max_prompt_bytes: int = 65_536
+    store_path: Path | None = None
 
 
 def load_settings(path: Path) -> ServerSettings:
@@ -48,7 +49,7 @@ def load_settings(path: Path) -> ServerSettings:
         "bearer_token_env", "host", "port", "store", "runner",
         "shutdown_grace_ms", "max_body_bytes", "max_prompt_bytes",
     })
-    store = _fields(cfg.get("store", {}), "store", {"backend"})
+    store = _fields(cfg.get("store", {}), "store", {"backend", "path"})
     runner = _fields(cfg.get("runner", {}), "runner", {
         "provider", "model", "command", "cwd", "environment", "timeout_ms", "max_buffer_bytes",
     })
@@ -60,6 +61,7 @@ def load_settings(path: Path) -> ServerSettings:
         host=_text(cfg.get("host", "127.0.0.1"), "host"),
         port=_integer(cfg.get("port", 8000), "port", 1, 65_535),
         store_backend=_text(store.get("backend", "memory"), "store.backend"),
+        store_path=(path.absolute().parent / _text(store["path"], "store.path")).resolve() if "path" in store else None,
         shutdown_grace_ms=_integer(cfg.get("shutdown_grace_ms", 10_000), "shutdown_grace_ms", 0),
         max_body_bytes=_integer(cfg.get("max_body_bytes", 1_048_576), "max_body_bytes", 1),
         max_prompt_bytes=_integer(cfg.get("max_prompt_bytes", 65_536), "max_prompt_bytes", 1),
@@ -87,8 +89,14 @@ def validate_settings(settings: ServerSettings) -> None:
     _integer(settings.shutdown_grace_ms, "shutdown_grace_ms", 0)
     _integer(settings.max_body_bytes, "max_body_bytes", 1)
     _integer(settings.max_prompt_bytes, "max_prompt_bytes", 1)
-    if settings.store_backend != "memory":
-        raise ConfigurationError("Only the memory store is supported.")
+    if settings.store_backend == "sqlite":
+        if not isinstance(settings.store_path, Path):
+            raise ConfigurationError("store.path is required for the SQLite backend.")
+    elif settings.store_backend == "memory":
+        if settings.store_path is not None:
+            raise ConfigurationError("store.path applies only to the SQLite backend.")
+    else:
+        raise ConfigurationError("store.backend must be memory or sqlite.")
     if settings.runner.provider != "claude":
         raise ConfigurationError("Only the claude runner is supported.")
     _text(settings.runner.model, "runner.model")

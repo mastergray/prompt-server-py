@@ -15,6 +15,8 @@ The [spec](spec.md) defines the server contract. This roadmap sets the implement
 
 Milestone 1B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.1.336 using the `sonnet` alias. The server saved the live response and displayed raw stdout. The Claude process was reaped both after a successful run and after shutdown interrupted a separate active run. No runtime code changed for qualification.
 
+Milestone 2 passed on December 5, 2026. The same store contract passed against memory and SQLite. Both Compose cases replaced the server container without replacing its volume. The graceful case saved the interrupted job before shutdown, and the abrupt case recovered it at startup. Both preserved completed results and pending FIFO order.
+
 ## Test strategy
 
 - Write the `PromptStore` contract tests first. They cover job identity, claim versus cancel, same-ID retry ordering, and filtering and pagination. Reuse them for SQLite rather than copying the expected behavior into a second suite.

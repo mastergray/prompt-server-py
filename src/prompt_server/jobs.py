@@ -51,9 +51,11 @@ class Jobs:
             raise JobOperationError("INVALID_PROMPT", "The prompt is not valid UTF-8 text.") from None
         if size > self._max_prompt_bytes:
             raise JobOperationError("INVALID_PROMPT", "The prompt exceeds the byte limit.")
-        job = await self._store.create(prompt, agent=agent)
-        self._dispatcher.notify()
-        return job
+        try:
+            return await self._store.create(prompt, agent=agent)
+        finally:
+            # SQLite can commit after the HTTP waiter has been cancelled.
+            self._dispatcher.notify()
 
     async def read(self, job_id: int) -> Job:
         job = await self._store.get(job_id)
@@ -76,9 +78,10 @@ class Jobs:
         # Agent assignment and the registry are immutable. Checking them here
         # does not replace the store's atomic state guard on the write.
         self._require_agent(job.agent)
-        pending = await self._store.retry_failed(job_id)
-        self._dispatcher.notify()
-        return pending
+        try:
+            return await self._store.retry_failed(job_id)
+        finally:
+            self._dispatcher.notify()
 
     def _require_agent(self, name: str) -> None:
         if name not in self._agents:
