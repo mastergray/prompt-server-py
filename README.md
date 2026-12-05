@@ -109,7 +109,7 @@ test replaces the container while keeping its SQLite named volume, then
 removes the temporary test project and volume. Image builds may need network
 access to fetch base images and locked dependencies. No image is published.
 
-### Opt-in Sonnet qualification (1B)
+### Opt-in Sonnet qualification (1B and 3B)
 
 With an authenticated Claude Code CLI on your `PATH`, run:
 
@@ -118,5 +118,6 @@ PROMPT_SERVER_LIVE_SONNET=1 .venv/bin/python -m pytest -m live_sonnet
 ```
 
 The tests send short, synthetic prompts through the server and check stdout,
-saved results, and process cleanup on normal completion and shutdown. They
-skip by default and do not check for exact model wording.
+saved results, process cleanup, and SSE over a local HTTP connection. They
+skip by default and do not check for exact model wording. To run just the
+3B streaming check, add `-k sonnet_sse`.

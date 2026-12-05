@@ -1,20 +1,27 @@
-"""Milestone 1B qualification of the real Claude CLI through the HTTP app."""
+"""Milestones 1B and 3B qualification of the real Claude CLI."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import sys
 
+import httpx
 import pytest
+import uvicorn
+from fastapi import FastAPI
 
 from prompt_server.config import RunnerSettings, ServerSettings
 from prompt_server.server import OutputEvent, create_server
 from prompt_server.store import JobStatus, MemoryPromptStore
 from prompt_server.worker import print_output
-from tests.support import TOKEN_ENV, job_detail, local_client, submit
+from tests.support import AUTH, TOKEN_ENV, job_detail, local_client, submit
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -26,19 +33,25 @@ pytestmark = [
 ]
 
 
-def tracked_cli(tmp_path: Path) -> tuple[ServerSettings, Path, Path]:
+def tracked_cli(tmp_path: Path, *, release_file: Path | None = None) -> tuple[ServerSettings, Path, Path]:
     """Record the child PID and then exec the genuine CLI with unchanged arguments."""
     command = shutil.which("claude")
     assert command, "Live Sonnet qualification requires Claude Code on PATH."
     executable = Path(command).resolve()
     pid_file = tmp_path / "runner.pid"
     wrapper = tmp_path / "tracked-claude"
+    gate = (
+        "import time\n"
+        f"while not Path({str(release_file)!r}).exists():\n"
+        "    time.sleep(0.01)\n"
+    ) if release_file is not None else ""
     wrapper.write_text(
         f"#!{sys.executable}\n"
         "import os, sys\n"
         "from pathlib import Path\n"
         f"Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='ascii')\n"
-        f"os.execv({str(executable)!r}, [{str(executable)!r}, *sys.argv[1:]])\n",
+        + gate
+        + f"os.execv({str(executable)!r}, [{str(executable)!r}, *sys.argv[1:]])\n",
         encoding="utf-8",
     )
     wrapper.chmod(0o700)
@@ -106,3 +119,72 @@ async def test_live_sonnet_runner_is_reaped_after_shutdown(tmp_path: Path) -> No
     saved = await store.get(accepted["id"])
     assert saved is not None and saved.status is JobStatus.ERROR
     assert saved.error is not None and saved.error.code == "PROMPT_INTERRUPTED"
+
+
+@asynccontextmanager
+async def loopback_client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    """Use a real local HTTP connection and an ephemeral listening port."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=1))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    if serving.done():
+                        await serving
+                        pytest.fail("Local SSE server exited during startup.")
+                    await asyncio.sleep(0.01)
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{port}", headers=AUTH, trust_env=False, timeout=25,
+            ) as client:
+                yield client
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, timeout=8)
+
+
+async def test_live_sonnet_sse_delivers_stdout_and_terminal_state(tmp_path: Path) -> None:
+    release = tmp_path / "start-sonnet"
+    settings, pid_file, _ = tracked_cli(tmp_path, release_file=release)
+    async with loopback_client(create_server(settings).build()) as client:
+        job = await submit(
+            client, "Without tools, name three familiar trees and describe each in one short plain-text sentence.",
+        )
+        job_id = job["id"]
+        streamed: list[str] = []
+        terminal = None
+        async with client.stream("GET", f"/prompt/{job_id}/events") as response:
+            assert response.status_code == 200
+            assert response.headers["Content-Type"].startswith("text/event-stream")
+            lines = response.aiter_lines()
+            async with asyncio.timeout(100):
+                assert await anext(lines) == "event: snapshot"
+                snapshot = json.loads((await anext(lines)).removeprefix("data: "))
+                assert snapshot["id"] == job_id
+                assert snapshot["status"] in {"PENDING", "PROCESSING"} and snapshot["response"] == ""
+                assert await anext(lines) == ""
+                release.touch()
+                async for line in lines:
+                    if not line or line.startswith(":"):
+                        continue
+                    assert terminal is None, "The server sent another event after terminal status."
+                    assert line.startswith("event: ")
+                    event_name = line.removeprefix("event: ")
+                    data = json.loads((await anext(lines)).removeprefix("data: "))
+                    assert data["id"] == job_id
+                    if event_name == "output":
+                        assert data["stream"] == "stdout" and data["chunk"]
+                        streamed.append(data["chunk"])
+                        assert (await job_detail(client, job_id))["response"].startswith("".join(streamed))
+                    else:
+                        assert event_name == "status", event_name
+                        if data["status"] != "PROCESSING":
+                            assert data["status"] == "DONE", data
+                            terminal = data
+        final = await job_detail(client, job_id)
+        assert terminal is not None and streamed and final["status"] == "DONE"
+        assert final["response"].strip()
+        assert terminal["response"] == final["response"] == "".join(streamed)
+        assert_reaped(int(pid_file.read_text(encoding="ascii")))
