@@ -62,4 +62,16 @@ credentials. Most use a controlled fake runner. The adapter tests use a
 temporary local executable in place of the Claude CLI.
 
 The `PromptStore` contract suite is parameterized so SQLite can run the same
-cases in Milestone 2. Live Sonnet qualification is tracked separately in 1B.
+cases in Milestone 2.
+
+### Opt-in Sonnet qualification (1B)
+
+With an authenticated Claude Code CLI on your `PATH`, run:
+
+```sh
+PROMPT_SERVER_LIVE_SONNET=1 .venv/bin/python -m pytest -m live_sonnet
+```
+
+The tests send short, synthetic prompts through the server and check stdout,
+saved results, and process cleanup on normal completion and shutdown. They
+skip by default and do not check for exact model wording.
