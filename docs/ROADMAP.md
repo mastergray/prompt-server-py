@@ -17,7 +17,9 @@ Milestone 1B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.
 
 Milestone 2 passed on December 5, 2026. The same store contract passed against memory and SQLite. Both Compose cases replaced the server container without replacing its volume. The graceful case saved the interrupted job before shutdown, and the abrupt case recovered it at startup. Both preserved completed results and pending FIFO order.
 
-Milestone 3A passed offline on December 5, 2026. The SSE suite covers snapshot races, committed stdout, terminal closure, reconnects, and slow clients. An open stream also passed a local CLI shutdown check with a fake runner. Live Sonnet SSE qualification remains a separate check in 3B.
+Milestone 3A passed offline on December 5, 2026. The SSE suite covers snapshot races, committed stdout, terminal closure, reconnects, and slow clients. An open stream also passed a local CLI shutdown check with a fake runner.
+
+Milestone 3B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.1.336 using the `sonnet` alias. A client connected over loopback before the live runner started, received raw stdout followed by `DONE`, and verified that the stream closed and its output matched the final saved result. No runtime code changed for qualification.
 
 ## Test strategy
 

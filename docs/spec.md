@@ -1,6 +1,6 @@
 # Prompt Server for Python
 
-**Status:** Milestones 1A, 1B, 2, and 3A verified. Live SSE qualification is tracked in 3B.
+**Status:** Milestones 1A, 1B, 2, 3A, and 3B verified. The default suite remains offline.
 
 Prompt Server accepts text prompts over HTTP, queues them, and runs them through one configured LLM runner. The first milestone stores jobs in memory and sends live runner output to the server console. Clients can fetch the current response over HTTP. SQLite durability and Server-Sent Events (SSE) are separate later milestones.
 
