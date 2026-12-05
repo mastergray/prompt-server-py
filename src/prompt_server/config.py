@@ -17,12 +17,18 @@ class ConfigurationError(ValueError):
 @dataclass(frozen=True, slots=True)
 class RunnerSettings:
     provider: str = "claude"
-    model: str = "sonnet"
+    model: str | None = None
     cwd: Path | None = None
     environment: Mapping[str, str] = field(default_factory=dict)
     timeout_ms: int = 600_000
     max_buffer_bytes: int = 1_048_576
-    command: str = "claude"
+    command: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.command is None:
+            object.__setattr__(self, "command", self.provider)
+        if self.model is None and self.provider == "claude":
+            object.__setattr__(self, "model", "sonnet")
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,8 +75,8 @@ def load_settings(path: Path) -> ServerSettings:
         max_concurrent_jobs=_integer(cfg.get("max_concurrent_jobs", 1), "max_concurrent_jobs", 1),
         runner=RunnerSettings(
             provider=_text(runner.get("provider", "claude"), "runner.provider"),
-            model=_text(runner.get("model", "sonnet"), "runner.model"),
-            command=_text(runner.get("command", "claude"), "runner.command"),
+            model=_text(runner["model"], "runner.model") if "model" in runner else None,
+            command=_text(runner["command"], "runner.command") if "command" in runner else None,
             cwd=cwd,
             environment=dict(cast(Mapping[str, str], environment)),
             timeout_ms=_integer(runner.get("timeout_ms", 600_000), "runner.timeout_ms", 1),
@@ -100,9 +106,10 @@ def validate_settings(settings: ServerSettings) -> None:
             raise ConfigurationError("store.path applies only to the SQLite backend.")
     else:
         raise ConfigurationError("store.backend must be memory or sqlite.")
-    if settings.runner.provider != "claude":
-        raise ConfigurationError("Only the claude runner is supported.")
-    _text(settings.runner.model, "runner.model")
+    if settings.runner.provider not in {"claude", "codex"}:
+        raise ConfigurationError("runner.provider must be claude or codex.")
+    if settings.runner.model is not None:
+        _text(settings.runner.model, "runner.model")
     _text(settings.runner.command, "runner.command")
     _integer(settings.runner.timeout_ms, "runner.timeout_ms", 1)
     _integer(settings.runner.max_buffer_bytes, "runner.max_buffer_bytes", 1)

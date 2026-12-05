@@ -22,13 +22,18 @@ Save this configuration as `server.json`:
 ```
 
 Set a bearer token and start the server. The configured environment variable
-is removed from the runner's environment. The Claude CLI uses its own
+is removed from the runner's environment. The selected CLI uses its own
 credentials and must be available on the runner's `PATH`.
 
 ```sh
 export PROMPT_SERVER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 .venv/bin/prompt-server --config server.json
 ```
+
+The server selects one runner at startup. Claude/Sonnet is the default. To
+use Codex, set `"runner": {"provider": "codex"}` and start in a Git workspace
+accepted by your Codex CLI, or set `runner.cwd` to one. Codex uses its own
+configured model unless you provide `runner.model`.
 
 In another terminal with the same token set, submit a job:
 

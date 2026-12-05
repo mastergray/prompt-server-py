@@ -1,6 +1,6 @@
 # Prompt Server for Python
 
-**Status:** Milestones 1A through 4B verified. Codex qualification remains in Milestone 5.
+**Status:** Milestones 1A through 5 verified. The default suite remains offline.
 
 Prompt Server accepts text prompts over HTTP, queues them, and runs them through one configured LLM runner. The first milestone stores jobs in memory and sends live runner output to the server console. Clients can fetch the current response over HTTP. SQLite durability and Server-Sent Events (SSE) are separate later milestones.
 
@@ -185,8 +185,8 @@ The JSON stores the environment variable name, not the token value. A missing or
 | `store.backend` | Defaults to `memory`. Milestone two adds `sqlite`, which requires `store.path` for the database file. Reject unsupported backends at startup. |
 | `bearer_token_env` | Required environment variable name. The referenced value is the bearer token for all requests. There is no unauthenticated mode. |
 | Listen address | Host defaults to loopback and port to `8000`. Both can be set in JSON. |
-| Runner profile | One server-controlled runner per process. The default suite injects a fake runner. The initial live profile uses the Agent Proc Claude adapter with model alias `sonnet`. Runner command, directory, environment, and model are not accepted from clients. |
-| Runner command and environment | `runner.command` defaults to `claude`. Set `runner.cwd` to override the working directory. A nonempty `runner.environment` replaces the inherited environment for the child. In both cases the server-token variable is removed. |
+| Runner profile | One server-controlled runner per process. Set `runner.provider` to `claude` (the default) or `codex`. Claude defaults to `sonnet`, and Codex uses its CLI-configured model unless overridden. Runner provider, command, directory, environment, and model are not accepted from clients. |
+| Runner command and environment | `runner.command` defaults to the selected provider's command. Set `runner.cwd` to override the working directory. A nonempty `runner.environment` replaces the inherited environment for the child. In both cases the server-token variable is removed. |
 | Runner output | Raw stdout and stderr are displayed on the server console. No first-milestone streaming mode option. |
 | Runner deadline and capture | 10-minute deadline by default. Use a 1 MiB capture cap per stdout and stderr stream unless configured otherwise. |
 | Concurrent jobs | `max_concurrent_jobs` defaults to 1 and accepts positive integers. It is a process-wide limit across all registered agents. |

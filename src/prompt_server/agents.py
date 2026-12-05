@@ -6,7 +6,10 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from agent_proc import ClaudeRunner, ClaudeRunnerConfig, LLMRunnerOutputEvent, LLMRunnerRunConfig, LLMRunnerStreamEvent
+from agent_proc import (
+    ClaudeRunner, ClaudeRunnerConfig, CodexRunner, CodexRunnerConfig, LLMRunner,
+    LLMRunnerOutputEvent, LLMRunnerRunConfig, LLMRunnerStreamEvent,
+)
 
 from .config import RunnerSettings
 
@@ -46,7 +49,14 @@ class AgentProcRunner:
     """Translate the pinned Agent Proc runner API to the server's output boundary."""
 
     def __init__(self, settings: RunnerSettings, environment: Mapping[str, str]) -> None:
-        self._runner = ClaudeRunner(ClaudeRunnerConfig(
+        if settings.provider == "claude":
+            runner, config = ClaudeRunner, ClaudeRunnerConfig
+        elif settings.provider == "codex":
+            runner, config = CodexRunner, CodexRunnerConfig
+        else:
+            raise ValueError("Unsupported runner provider.")
+        assert settings.command is not None  # RunnerSettings supplies the provider's default.
+        self._runner: LLMRunner = runner(config(
             command=settings.command, model=settings.model, cwd=settings.cwd, env=environment,
             timeout_ms=settings.timeout_ms, max_buffer_bytes=settings.max_buffer_bytes,
         ))

@@ -11,7 +11,7 @@ The [spec](spec.md) defines the server contract. This roadmap sets the implement
 | **3B. Live Sonnet SSE qualification** | Exercise the SSE endpoint with Claude Sonnet. | A local SSE client receives raw output from a live run and observes its terminal state. |
 | **4A. Configurable concurrency** | Allow multiple in-flight jobs within a configured cap. Keep FIFO claim order. | Gated fake jobs prove the cap is enforced and jobs can finish out of order without mixing output, state, or SSE events. Timeout, retry, cancellation, and shutdown behavior stay isolated by job and attempt. |
 | **4B. Live Sonnet concurrency qualification** | Run overlapping Claude Sonnet jobs on the local server. | Job output, final results, and SSE events stay isolated across overlapping live runs. |
-| **5. Second-runner qualification** | Run the same server acceptance scenarios with Codex after qualifying Claude Sonnet through serial execution, SSE, and concurrency. | Both runners satisfy the same server-visible behavior for output, final results, event delivery, deadlines, and cleanup. Tests do not depend on identical model prose. |
+| **5. Second-runner qualification** | Select Codex through startup configuration and run the same acceptance scenarios after qualifying Claude Sonnet. | Both runners satisfy the same server-visible behavior for output, final results, event delivery, deadlines, and cleanup. Tests do not depend on identical model prose. |
 
 Milestone 1B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.1.336 using the `sonnet` alias. The server saved the live response and displayed raw stdout. The Claude process was reaped both after a successful run and after shutdown interrupted a separate active run. No runtime code changed for qualification.
 
@@ -25,11 +25,13 @@ Milestone 4A passed offline on December 5, 2026. Gated jobs verified bounded con
 
 Milestone 4B passed on December 5, 2026 with Agent Proc 1.0.0 and Claude Code 2.1.336 using the `sonnet` alias. Two Claude processes were live at the same time. Separate HTTP streams delivered each job's own stdout and terminal SSE event, the saved responses matched their respective streams, and both processes were reaped. No runtime code changed for qualification.
 
+Milestone 5 passed on December 5, 2026 with Agent Proc 1.0.0, Codex CLI 0.174.0 using its configured model, and Claude Code 2.1.336 using `sonnet`. Both providers passed the same five checks for raw stdout and saved results, shutdown cleanup, deadline cleanup, SSE delivery, and overlapping jobs. Offline and Docker restart tests also passed.
+
 ## Test strategy
 
 - Write the `PromptStore` contract tests first. They cover job identity, claim versus cancel, same-ID retry ordering, and filtering and pagination. Reuse them for SQLite rather than copying the expected behavior into a second suite.
 - Keep the default test suite offline. A fake runner drives HTTP and lifecycle tests, and Docker staging needs no provider credentials. Run live Claude Sonnet and Codex checks only when explicitly enabled.
-- Use A for offline acceptance and B for live qualification when a milestone has both. Track them separately so offline acceptance can pass while live qualification is pending. Milestone 2 is offline only. Milestone 5 is live qualification only and reuses the existing acceptance scenarios.
+- Use A for offline acceptance and B for live qualification when a milestone has both. Track them separately so offline acceptance can pass while live qualification is pending. Milestone 2 is offline only. Milestone 5 has no A/B split and reuses the same live acceptance scenarios for both providers.
 - Review each milestone independently. A feature can pass its own tests without being promoted into an earlier milestone.
 
 ## Future Considerations
