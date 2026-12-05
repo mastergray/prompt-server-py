@@ -1,10 +1,11 @@
-"""Milestones 1B and 3B qualification of the real Claude CLI."""
+"""Serial, SSE, and concurrent qualification of the real Claude CLI."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,8 @@ def tracked_cli(tmp_path: Path, *, release_file: Path | None = None) -> tuple[Se
         f"#!{sys.executable}\n"
         "import os, sys\n"
         "from pathlib import Path\n"
-        f"Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='ascii')\n"
+        f"with Path({str(pid_file)!r}).open('ab', buffering=0) as pids:\n"
+        "    pids.write(f'{os.getpid()}\\n'.encode('ascii'))\n"
         + gate
         + f"os.execv({str(executable)!r}, [{str(executable)!r}, *sys.argv[1:]])\n",
         encoding="utf-8",
@@ -105,8 +107,7 @@ async def test_live_sonnet_runner_is_reaped_after_shutdown(tmp_path: Path) -> No
             while True:
                 try:
                     pid = int(pid_file.read_text(encoding="ascii"))
-                    command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0", 2)
-                    if os.fsencode(executable) in command[:2]:
+                    if running_cli(pid, executable):
                         break
                 except (FileNotFoundError, ValueError):
                     pass
@@ -153,38 +154,93 @@ async def test_live_sonnet_sse_delivers_stdout_and_terminal_state(tmp_path: Path
             client, "Without tools, name three familiar trees and describe each in one short plain-text sentence.",
         )
         job_id = job["id"]
-        streamed: list[str] = []
-        terminal = None
         async with client.stream("GET", f"/prompt/{job_id}/events") as response:
-            assert response.status_code == 200
-            assert response.headers["Content-Type"].startswith("text/event-stream")
-            lines = response.aiter_lines()
             async with asyncio.timeout(100):
-                assert await anext(lines) == "event: snapshot"
-                snapshot = json.loads((await anext(lines)).removeprefix("data: "))
-                assert snapshot["id"] == job_id
-                assert snapshot["status"] in {"PENDING", "PROCESSING"} and snapshot["response"] == ""
-                assert await anext(lines) == ""
+                lines = await initial_snapshot(response, job_id)
                 release.touch()
-                async for line in lines:
-                    if not line or line.startswith(":"):
-                        continue
-                    assert terminal is None, "The server sent another event after terminal status."
-                    assert line.startswith("event: ")
-                    event_name = line.removeprefix("event: ")
-                    data = json.loads((await anext(lines)).removeprefix("data: "))
-                    assert data["id"] == job_id
-                    if event_name == "output":
-                        assert data["stream"] == "stdout" and data["chunk"]
-                        streamed.append(data["chunk"])
-                        assert (await job_detail(client, job_id))["response"].startswith("".join(streamed))
-                    else:
-                        assert event_name == "status", event_name
-                        if data["status"] != "PROCESSING":
-                            assert data["status"] == "DONE", data
-                            terminal = data
-        final = await job_detail(client, job_id)
-        assert terminal is not None and streamed and final["status"] == "DONE"
-        assert final["response"].strip()
-        assert terminal["response"] == final["response"] == "".join(streamed)
+                await final_sse_response(client, job_id, lines)
         assert_reaped(int(pid_file.read_text(encoding="ascii")))
+
+
+async def initial_snapshot(response: httpx.Response, job_id: int) -> AsyncIterator[str]:
+    assert response.status_code == 200
+    assert response.headers["Content-Type"].startswith("text/event-stream")
+    lines = response.aiter_lines()
+    assert await anext(lines) == "event: snapshot"
+    snapshot = json.loads((await anext(lines)).removeprefix("data: "))
+    assert snapshot["id"] == job_id
+    assert snapshot["status"] in {"PENDING", "PROCESSING"} and snapshot["response"] == ""
+    assert await anext(lines) == ""
+    return lines
+
+
+async def final_sse_response(client: httpx.AsyncClient, job_id: int, lines: AsyncIterator[str]) -> str:
+    streamed: list[str] = []
+    terminal = None
+    async for line in lines:
+        if not line or line.startswith(":"):
+            continue
+        assert terminal is None, "The server sent another event after terminal status."
+        assert line.startswith("event: ")
+        event_name = line.removeprefix("event: ")
+        data = json.loads((await anext(lines)).removeprefix("data: "))
+        assert data["id"] == job_id
+        if event_name == "output":
+            assert data["stream"] == "stdout" and data["chunk"]
+            streamed.append(data["chunk"])
+            assert (await job_detail(client, job_id))["response"].startswith("".join(streamed))
+        else:
+            assert event_name == "status", event_name
+            if data["status"] != "PROCESSING":
+                assert data["status"] == "DONE", data
+                terminal = data
+    final = await job_detail(client, job_id)
+    assert terminal is not None and streamed and final["status"] == "DONE"
+    assert final["response"].strip()
+    assert terminal["response"] == final["response"] == "".join(streamed)
+    return final["response"]
+
+
+def running_cli(pid: int, executable: Path) -> bool:
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0", 2)
+    except FileNotFoundError:
+        return False
+    return os.fsencode(executable) in command[:2]
+
+
+async def test_live_sonnet_concurrency_isolates_overlapping_sse_jobs(tmp_path: Path) -> None:
+    release = tmp_path / "start-both"
+    settings, pid_file, executable = tracked_cli(tmp_path, release_file=release)
+    async with loopback_client(create_server(replace(settings, max_concurrent_jobs=2)).build()) as client:
+        first = await submit(client, "Without tools, explain how a rainbow forms in eight short plain-text sentences.")
+        second = await submit(client, "Without tools, explain how a piano makes sound in eight short plain-text sentences.")
+        a, b = first["id"], second["id"]
+        async with (
+            client.stream("GET", f"/prompt/{a}/events") as first_stream,
+            client.stream("GET", f"/prompt/{b}/events") as second_stream,
+        ):
+            async with asyncio.timeout(100):
+                a_lines = await initial_snapshot(first_stream, a)
+                b_lines = await initial_snapshot(second_stream, b)
+                async with asyncio.timeout(15):
+                    while True:
+                        recorded = pid_file.read_text(encoding="ascii") if pid_file.exists() else ""
+                        pids = [int(item) for item in recorded.splitlines()]
+                        if len(pids) == 2:
+                            assert len(set(pids)) == 2
+                            break
+                        await asyncio.sleep(0.01)
+                    assert all(job["status"] == "PROCESSING" for job in await asyncio.gather(
+                        job_detail(client, a), job_detail(client, b),
+                    ))
+                    release.touch()
+                    # Observe both actual Claude processes, not just the gated wrappers.
+                    while not all(running_cli(pid, executable) for pid in pids):
+                        await asyncio.sleep(0.01)
+                a_result, b_result = await asyncio.gather(
+                    final_sse_response(client, a, a_lines), final_sse_response(client, b, b_lines),
+                )
+        assert a_result != b_result
+        for pid in pids:
+            assert_reaped(pid)
