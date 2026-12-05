@@ -1,6 +1,6 @@
 # Prompt Server for Python
 
-**Status:** Milestones 1A, 1B, 2, 3A, and 3B verified. The default suite remains offline.
+**Status:** Milestones 1A, 1B, 2, 3A, 3B, and 4A verified. Live concurrent Sonnet qualification is tracked in 4B.
 
 Prompt Server accepts text prompts over HTTP, queues them, and runs them through one configured LLM runner. The first milestone stores jobs in memory and sends live runner output to the server console. Clients can fetch the current response over HTTP. SQLite durability and Server-Sent Events (SSE) are separate later milestones.
 
@@ -113,6 +113,8 @@ Milestone 3A verifies the SSE contract with a fake runner. Milestone 3B uses Cla
 ## After SSE — configurable concurrency
 
 Allow more than one job in progress under the `max_concurrent_jobs` limit. The default is one. Keep FIFO claim order, but allow jobs to finish in any order. Each job occupies a slot until its runner and output have settled and its terminal outcome is saved. If a terminal write fails, pause new claims even when another slot is free. Already running jobs may still finish independently. Verify that response writes, SSE messages, cancellation, and shutdown remain isolated by job and attempt. This does not add support for multiple server processes sharing one database.
+
+Agent factories still run once per startup. If concurrency is enabled, a registered agent may be invoked by multiple jobs at once and must keep attempt-local state separate.
 
 Milestone 4A verifies concurrency with gated fake jobs. Milestone 4B checks that overlapping live Sonnet jobs keep output, final results, and SSE events separate.
 

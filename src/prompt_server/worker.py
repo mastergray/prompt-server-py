@@ -1,10 +1,11 @@
-"""Serial dispatch, output handoff, and attempt lifetime management."""
+"""FIFO dispatch with bounded slots and isolated attempt lifetimes."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import sys
+from threading import Lock
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -19,6 +20,7 @@ _RUNNER_FAILED = JobError("RUNNER_FAILED", "The runner failed.")
 _OUTPUT_OVERFLOW = JobError("RUNNER_FAILED", "The runner output buffer filled up.")
 _STORE_FAILED = JobError("STORE_FAILED", "The server could not save runner output.")
 _MISSING_AGENT = JobError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
+_CONSOLE_LOCK = Lock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,22 +56,30 @@ class OutputHandoff:
 
 async def print_output(job_id: int, event: OutputEvent) -> None:
     """Write one labelled raw event without blocking the event loop."""
-    stream = sys.stdout if event.stream == "stdout" else sys.stderr
-    await asyncio.to_thread(print, f"[job {job_id} {event.stream}] {event.chunk}", file=stream, flush=True)
+
+    def write() -> None:
+        stream = sys.stdout if event.stream == "stdout" else sys.stderr
+        with _CONSOLE_LOCK:
+            print(f"[job {job_id} {event.stream}] {event.chunk}", file=stream, flush=True)
+
+    await asyncio.to_thread(write)
 
 
 class Dispatcher:
-    """Own the only execution slot until the attempt and terminal write settle."""
+    """Claim jobs in order and retain each slot until its terminal write settles."""
 
     def __init__(
         self, store: PromptStore, agents: Mapping[str, Agent], console: ConsoleSink, capacity: int,
-        events: JobEvents,
+        events: JobEvents, *, max_concurrent_jobs: int = 1,
     ) -> None:
         self._store = store
         self._agents = agents
         self._console = console
         self._capacity = capacity
         self._events = events
+        self._max_concurrent_jobs = max_concurrent_jobs
+        self._active: set[asyncio.Task[None]] = set()
+        self._terminal_blockers: set[tuple[int, int]] = set()
         self._wake = asyncio.Event()
         self._stop = asyncio.Event()
         self._interrupt = asyncio.Event()
@@ -82,7 +92,7 @@ class Dispatcher:
         self._wake.set()
 
     async def stop(self, grace_ms: int) -> None:
-        """Stop claims immediately and signal the active attempt after its grace period."""
+        """Stop claims immediately and signal remaining attempts after the grace period."""
         self._stop.set()
         self._wake.set()
         if self._task is None:
@@ -97,35 +107,49 @@ class Dispatcher:
 
     async def _dispatch(self) -> None:
         claim_failed = False
-        while not self._stop.is_set():
-            # Clear before claiming so a submit during the claim cannot lose its wakeup.
-            self._wake.clear()
-            try:
-                job = await self._events.commit(self._claim_next, status_event)
-            except StoreUnavailable:
-                if not claim_failed:
-                    logger.error("The store is unavailable. Job claiming is paused.")
-                claim_failed = True
-                await self._wait_for_store()
-                continue
-            claim_failed = False
-            if job is None:
-                await self._wake.wait()
-                continue
-            agent = self._agents.get(job.agent)
-            if self._stop.is_set():
-                outcome = Outcome(error=_INTERRUPTED)
-            elif agent is None:
-                logger.error("Job %d references unregistered agent %r.", job.id, job.agent)
-                outcome = Outcome(error=_MISSING_AGENT)
-            else:
-                outcome = await self._attempt(job, agent)
-            await self._finish(job, outcome)
+        async with asyncio.TaskGroup() as attempts:
+            while not self._stop.is_set():
+                # Clear before checking slots or claiming so a completion or
+                # submit during an asynchronous store operation is not lost.
+                self._wake.clear()
+                if self._terminal_blockers or len(self._active) >= self._max_concurrent_jobs:
+                    await self._wake.wait()
+                    continue
+                try:
+                    job = await self._events.commit(self._claim_next, status_event)
+                except StoreUnavailable:
+                    if not claim_failed:
+                        logger.error("The store is unavailable. Job claiming is paused.")
+                    claim_failed = True
+                    await self._wait_for_store()
+                    continue
+                claim_failed = False
+                if job is None:
+                    await self._wake.wait()
+                    continue
+                task = attempts.create_task(self._run_claim(job), name=f"prompt-server job {job.id}")
+                self._active.add(task)
+                task.add_done_callback(self._release_slot)
+
+    def _release_slot(self, task: asyncio.Task[None]) -> None:
+        self._active.discard(task)
+        self._wake.set()
+
+    async def _run_claim(self, job: Job) -> None:
+        agent = self._agents.get(job.agent)
+        if self._stop.is_set():
+            outcome = Outcome(error=_INTERRUPTED)
+        elif agent is None:
+            logger.error("Job %d references unregistered agent %r.", job.id, job.agent)
+            outcome = Outcome(error=_MISSING_AGENT)
+        else:
+            outcome = await self._attempt(job, agent)
+        await self._finish(job, outcome)
 
     async def _claim_next(self) -> Job | None:
-        # A claim can wait behind a snapshot. Recheck shutdown at the
-        # actual write boundary rather than before waiting for the lock.
-        if self._stop.is_set():
+        # Another attempt can fail its terminal write while this claim waits
+        # for the commit boundary. Recheck both gates before touching the store.
+        if self._stop.is_set() or self._terminal_blockers:
             return None
         return await self._store.claim_next()
 
@@ -199,9 +223,7 @@ class Dispatcher:
         while True:
             try:
                 saved = await self._events.commit(
-                    lambda: self._store.finish(
-                        job.id, job.enqueue_sequence, response=outcome.response, error=outcome.error,
-                    ),
+                    lambda: self._save_terminal(job, outcome),
                     lambda written: outcome_event(job.id, outcome.response, outcome.error) if written else None,
                 )
             except StoreUnavailable:
@@ -209,8 +231,8 @@ class Dispatcher:
                     logger.error("The store could not save the outcome for job %d. New claims are paused.", job.id)
                     reported = True
                 if self._stop.is_set():
-                    # Shutdown cannot wait indefinitely for a failed store. A
-                    # future durable backend recovers the still-processing row.
+                    # Shutdown cannot wait indefinitely for a failed store.
+                    # The durable backend recovers the still-processing row.
                     return
                 await self._wait_for_store()
             else:
@@ -219,6 +241,23 @@ class Dispatcher:
                     # A rejected attempt must never advance the dispatcher.
                     await self._stop.wait()
                 return
+
+    async def _save_terminal(self, job: Job, outcome: Outcome) -> bool:
+        key = (job.id, job.enqueue_sequence)
+        try:
+            saved = await self._store.finish(
+                job.id, job.enqueue_sequence, response=outcome.response, error=outcome.error,
+            )
+        except StoreUnavailable:
+            self._terminal_blockers.add(key)
+            raise
+        if saved:
+            if key in self._terminal_blockers:
+                self._terminal_blockers.remove(key)
+                self._wake.set()
+        else:
+            self._terminal_blockers.add(key)
+        return saved
 
     async def _wait_for_store(self) -> None:
         try:

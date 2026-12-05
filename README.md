@@ -42,8 +42,14 @@ curl -sS http://127.0.0.1:8000/prompt \
 Use the returned ID with `GET /prompt/{id}` to poll for the current response.
 `GET /prompts` lists metadata without prompt or response text.
 `DELETE /prompt/{id}` cancels a pending job, and `POST /prompt/{id}/retry`
-requeues a failed job under the same ID. Jobs run one at a time. The in-memory
+requeues a failed job under the same ID. Jobs run one at a time by default. The in-memory
 store loses all jobs when the server restarts.
+
+To allow overlapping jobs, add `"max_concurrent_jobs": 2` to the top level of
+the JSON config and restart. The limit applies across all agents. Jobs are
+claimed in queue order, but can finish in any order. An agent instance can run
+multiple jobs at once under this setting, so custom agents should keep
+per-attempt state local to each invocation.
 
 ### Watch a job with Server-Sent Events
 

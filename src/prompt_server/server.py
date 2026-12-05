@@ -125,7 +125,10 @@ class PromptServer:
             async with AsyncExitStack() as resources:
                 store = await self._open_store(resources)
                 events = JobEvents(store)
-                dispatcher = Dispatcher(store, agents, self._console_sink, self._output_buffer_capacity, events)
+                dispatcher = Dispatcher(
+                    store, agents, self._console_sink, self._output_buffer_capacity, events,
+                    max_concurrent_jobs=settings.max_concurrent_jobs,
+                )
                 jobs = Jobs(store, agents, dispatcher, settings.max_prompt_bytes, events)
                 await jobs.validate_pending_agents()
                 app.state.job_events = events

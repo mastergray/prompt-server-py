@@ -36,6 +36,7 @@ class ServerSettings:
     max_body_bytes: int = 1_048_576
     max_prompt_bytes: int = 65_536
     store_path: Path | None = None
+    max_concurrent_jobs: int = 1
 
 
 def load_settings(path: Path) -> ServerSettings:
@@ -47,7 +48,7 @@ def load_settings(path: Path) -> ServerSettings:
 
     cfg = _fields(payload, "config", {
         "bearer_token_env", "host", "port", "store", "runner",
-        "shutdown_grace_ms", "max_body_bytes", "max_prompt_bytes",
+        "shutdown_grace_ms", "max_body_bytes", "max_prompt_bytes", "max_concurrent_jobs",
     })
     store = _fields(cfg.get("store", {}), "store", {"backend", "path"})
     runner = _fields(cfg.get("runner", {}), "runner", {
@@ -65,6 +66,7 @@ def load_settings(path: Path) -> ServerSettings:
         shutdown_grace_ms=_integer(cfg.get("shutdown_grace_ms", 10_000), "shutdown_grace_ms", 0),
         max_body_bytes=_integer(cfg.get("max_body_bytes", 1_048_576), "max_body_bytes", 1),
         max_prompt_bytes=_integer(cfg.get("max_prompt_bytes", 65_536), "max_prompt_bytes", 1),
+        max_concurrent_jobs=_integer(cfg.get("max_concurrent_jobs", 1), "max_concurrent_jobs", 1),
         runner=RunnerSettings(
             provider=_text(runner.get("provider", "claude"), "runner.provider"),
             model=_text(runner.get("model", "sonnet"), "runner.model"),
@@ -89,6 +91,7 @@ def validate_settings(settings: ServerSettings) -> None:
     _integer(settings.shutdown_grace_ms, "shutdown_grace_ms", 0)
     _integer(settings.max_body_bytes, "max_body_bytes", 1)
     _integer(settings.max_prompt_bytes, "max_prompt_bytes", 1)
+    _integer(settings.max_concurrent_jobs, "max_concurrent_jobs", 1)
     if settings.store_backend == "sqlite":
         if not isinstance(settings.store_path, Path):
             raise ConfigurationError("store.path is required for the SQLite backend.")
