@@ -112,7 +112,7 @@ Milestone 3A verifies the SSE contract with a fake runner. Milestone 3B uses Cla
 
 ## After SSE — configurable concurrency
 
-Allow more than one job in progress under a configured limit. Keep FIFO claim order, but allow jobs to finish in any order. Verify that response writes, SSE messages, cancellation, and shutdown remain isolated by job and attempt. This does not add support for multiple server processes sharing one database.
+Allow more than one job in progress under the `max_concurrent_jobs` limit. The default is one. Keep FIFO claim order, but allow jobs to finish in any order. Each job occupies a slot until its runner and output have settled and its terminal outcome is saved. If a terminal write fails, pause new claims even when another slot is free. Already running jobs may still finish independently. Verify that response writes, SSE messages, cancellation, and shutdown remain isolated by job and attempt. This does not add support for multiple server processes sharing one database.
 
 Milestone 4A verifies concurrency with gated fake jobs. Milestone 4B checks that overlapping live Sonnet jobs keep output, final results, and SSE events separate.
 
@@ -185,6 +185,7 @@ The JSON stores the environment variable name, not the token value. A missing or
 | Runner command and environment | `runner.command` defaults to `claude`. Set `runner.cwd` to override the working directory. A nonempty `runner.environment` replaces the inherited environment for the child. In both cases the server-token variable is removed. |
 | Runner output | Raw stdout and stderr are displayed on the server console. No first-milestone streaming mode option. |
 | Runner deadline and capture | 10-minute deadline by default. Use a 1 MiB capture cap per stdout and stderr stream unless configured otherwise. |
+| Concurrent jobs | `max_concurrent_jobs` defaults to 1 and accepts positive integers. It is a process-wide limit across all registered agents. |
 | Shutdown grace period | `shutdown_grace_ms` defaults to 10 seconds. Zero skips the grace period but still allows time for runner cleanup and terminal writes. |
 | Request and prompt limits | 1 MiB JSON body and 64 KiB of UTF-8 prompt text by default. A valid prompt can still hit platform argv limits, which is a runner failure. |
 | Pagination | Default 50 rows, maximum 200. |
