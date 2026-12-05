@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "prompt-server-py"
+version = "0.1.0"
+description = "A local HTTP job queue for prompt-driven services"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "agent-proc-py @ git+https://github.com/mastergray/agent-proc-py.git@e7b479f756721e0d446a4d5e3ab05388b66d4b4a",
+    "fastapi",
+    "uvicorn",
+]
+
+[project.scripts]
+prompt-server = "prompt_server.cli:main"
+
+[dependency-groups]
+dev = ["httpx", "pytest>=8", "pytest-asyncio>=0.26"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra"

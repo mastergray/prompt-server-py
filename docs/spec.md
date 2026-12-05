@@ -1,6 +1,6 @@
 # Prompt Server for Python
 
-**Status:** Initial draft. Job states, manual retry, crash recovery, and graceful shutdown are defined below. No implementation has started.
+**Status:** Milestone 1A scaffold and offline contract tests. Server behavior is not implemented yet.
 
 Prompt Server accepts text prompts over HTTP, queues them, and runs them through one configured LLM runner. The first milestone stores jobs in memory and sends live runner output to the server console. Clients can fetch the current response over HTTP. SQLite durability and Server-Sent Events (SSE) are separate later milestones.
 
@@ -55,7 +55,7 @@ Any bound route can select a registered agent by name. The job service rejects a
 
 ## PromptStore and job lifecycle
 
-`PromptStore` is the interface shared by HTTP and the dispatcher. It owns job creation and lookup, pagination, FIFO claiming, response appends, finish, pending cancellation, and failed-job retry. Express changes as job operations such as `claim_next()` and `retry_failed()`, not arbitrary column updates. Each backend owns the atomicity of these operations. The dispatcher must not compose a claim or retry out of separate reads and writes. The in-memory implementation serializes transitions with a lock and uses no database.
+`PromptStore` is the job storage interface shared by HTTP and the dispatcher. In-memory and durable backends implement the same interface. It owns job creation and lookup, pagination, FIFO claiming, response appends, finish, pending cancellation, and failed-job retry. Express changes as job operations such as `claim_next()` and `retry_failed()`, not arbitrary column updates. Each backend owns the atomicity of these operations. The dispatcher must not compose a claim or retry out of separate reads and writes. The in-memory implementation serializes transitions with a lock and uses no database.
 
 Store the prompt ID, exact submitted text, status, current response, public error if any, UTC creation/start/finish timestamps, internal agent name, and internal enqueue sequence. New jobs start with an empty response. A retry preserves the ID, agent name, prompt, and creation time but gets a new enqueue sequence. Store updates complete before they become observable through HTTP or console output. For SQLite, that means the update must be committed.
 
@@ -74,6 +74,8 @@ Store the prompt ID, exact submitted text, status, current response, public erro
 5. **Retry.** Allow retry only from `ERROR`. Atomically change the same job to `PENDING`, clear its response, error, and start/finish timestamps, and assign a new enqueue sequence at the back of the queue. The failed attempt is not stored separately. A missing ID returns `PROMPT_NOT_FOUND` and any other state returns `RETRY_NOT_ALLOWED`. Two simultaneous retry requests must not enqueue the job twice.
 6. **Cancel.** Allow cancellation only from `PENDING`, including after a retry. A missing ID returns `PROMPT_NOT_FOUND`. A processing or terminal job returns `CANCEL_NOT_ALLOWED` without changing it. An error job has no queued work to cancel unless it is retried.
 
+`PromptStore` records the assigned agent name without interpreting it. `PromptServer` validates that name against its startup registry. A new submission must name a registered agent. If a failed job's agent is no longer registered, reject manual retry with `AGENT_NOT_REGISTERED` and HTTP `409` without changing the job or clearing saved output. Terminal records stay readable without their agents. Never substitute a different agent.
+
 A storage failure must not be reported as a successful update. If the server cannot record a terminal outcome, report the storage failure and stop claiming new jobs until that outcome is saved. When the store is usable again, retry only the terminal write for the same attempt. Do not invoke the runner again. An `ERROR` job runs again only after an explicit client retry.
 
 ## Console output
@@ -85,8 +87,6 @@ A storage failure must not be reported as a successful update. If the server can
 ## Second milestone — SQLite and Docker staging
 
 Add a selectable SQLite implementation without changing the HTTP or dispatcher contract. Use WAL and one short transaction per guarded transition. Never hold a write transaction while awaiting the runner. The store owns job identity, agent assignment, enqueue order, and response updates across restarts. In-memory stays the default. PostgreSQL is a possible future implementation, not part of this milestone and not a prerequisite for SSE.
-
-Before accepting requests or starting the dispatcher, verify that every persisted `PENDING` job names a registered agent. If an agent is missing, fail startup with a diagnostic that names it. Leave affected jobs pending and never reroute them to the default agent. A missing agent referenced only by a terminal record does not block startup or make that record unreadable.
 
 Use Docker Compose staging with one server container, a fake runner, and a named volume mounted at the database directory. Exercise both graceful stop and abrupt container replacement with the same volume. Verify that completed jobs and saved output remain readable, pending jobs keep FIFO order, and an interrupted job becomes `ERROR` without automatic retry. Repeat the shared store contract tests against both memory and SQLite. Milestone 2 has no live qualification step and requires no model credentials.
 
@@ -122,7 +122,7 @@ Keep validation and response serialization in the FastAPI layer. Map request val
 | `DELETE /prompt/{id}` | Cancel a pending job and return its terminal record. Return `404` for an unknown ID and `409` when cancellation is no longer allowed. |
 | `GET /prompts` | List job metadata newest first, with status, error-code, and creation-time filters and cursor pagination. Omit prompt and response text. |
 
-Proposed machine-readable codes include `UNAUTHORIZED`, `INVALID_PROMPT`, `INVALID_QUERY`, `PROMPT_NOT_FOUND`, `CANCEL_NOT_ALLOWED`, `RETRY_NOT_ALLOWED`, `PROMPT_INTERRUPTED`, `RUNNER_FAILED`, and `STORE_FAILED`. Use `401` for missing or invalid credentials, `400` for invalid requests, and `503` when the store is unavailable. An HTTP disconnect does not cancel the job.
+Proposed machine-readable codes include `UNAUTHORIZED`, `INVALID_PROMPT`, `INVALID_QUERY`, `PROMPT_NOT_FOUND`, `CANCEL_NOT_ALLOWED`, `RETRY_NOT_ALLOWED`, `AGENT_NOT_REGISTERED`, `PROMPT_INTERRUPTED`, `RUNNER_FAILED`, and `STORE_FAILED`. Use `401` for missing or invalid credentials, `400` for invalid requests, and `503` when the store is unavailable. An HTTP disconnect does not cancel the job.
 
 A client that loses its submission response should not assume the job failed to queue. Repeating `POST /prompt` may create a duplicate. To requeue a known failed job under its existing ID, use the dedicated retry route instead.
 
@@ -178,6 +178,8 @@ The JSON stores the environment variable name, not the token value. A missing or
 ## Startup and shutdown
 
 An in-memory store starts empty. With SQLite, open the database and mark any leftover `PROCESSING` rows as `ERROR` with `PROMPT_INTERRUPTED` before taking new work. Preserve their saved response previews until the caller retries. Do not retry automatically, because the previous runner may already have performed work before the crash. Jobs that were still `PENDING` keep their queue positions. Newly submitted or retried jobs join behind them.
+
+After any backend recovery and before accepting requests or starting the dispatcher, verify that every `PENDING` job names a registered agent. If an agent is missing, fail startup with a diagnostic that names it and leave the affected jobs pending. An agent referenced only by terminal records does not block startup.
 
 On graceful shutdown, stop accepting new requests and claiming pending jobs. Let processing jobs finish during the configured grace period. When the period expires, cancel the remaining runner tasks. Reap their child processes, preserve saved output, and mark those jobs `ERROR` with `PROMPT_INTERRUPTED` before closing the store. The grace period bounds the wait before cancellation, not the additional cleanup time. Only SQLite preserves records on process exit and can recover a terminal write that did not commit.
 
