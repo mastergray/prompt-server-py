@@ -1,5 +1,10 @@
 # Prompt Server for Python roadmap
 
+For the next release candidate, see the [RC.2 roadmap](ROADMAP-rc2.md)
+and [spec draft](spec-rc2.md). The proposed Agent Proc execution actor
+pulls from `PromptStore`, and HTTP updates the store directly. These
+documents do not change the shipped RC.1 contract.
+
 The [spec](spec.md) defines the server contract. This roadmap sets the implementation order and the checks that show each milestone is ready. Release versions are separate from milestone numbers.
 
 | Milestone | Build | Ready when |
