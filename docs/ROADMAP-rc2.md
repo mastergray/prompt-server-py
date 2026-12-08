@@ -58,12 +58,13 @@ runner to execute again.
 
 ## 3. Qualify and release
 
-**Status** — Not started.
+**Status** — Qualified on `rc.2`. Merge, version update, and release tag
+remain pending review.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
 Verify the RAG DB integration still works through the existing custom-agent
 and route APIs. Update the README and release notes with the verified
-behavior.
+behavior. Results are recorded in the [RC.2 release notes](RELEASE-rc2.md).
 
 Push `rc.2` as a separate branch before merging into `main`. Once the
 candidate is accepted, merge it, update the release version on `main`,

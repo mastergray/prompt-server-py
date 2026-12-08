@@ -5,8 +5,10 @@ its output over Server-Sent Events (SSE), and retrieve its final result.
 The built-in prompt agent uses Claude (Sonnet by default) or Codex through Agent Proc.
 Custom routes and agents share the same queue, authentication, and job API.
 
-See the [spec](docs/spec.md) for the server contract and the
-[roadmap](docs/ROADMAP.md) for verification and deferred work.
+See the [server spec](docs/spec.md) for the public contract and the
+[RC.2 spec](docs/spec-rc2.md) for the execution changes. The
+[RC.2 roadmap](docs/ROADMAP-rc2.md) tracks verification and deferred work.
+See the [RC.2 release notes](docs/RELEASE-rc2.md) for the upgrade summary.
 
 ## Quick start
 
@@ -67,6 +69,20 @@ events and lifecycle changes as `status` events. It closes at a terminal
 state. On reconnect, read the fresh snapshot rather than expecting replay.
 Stderr is console diagnostics only.
 
+## How jobs run
+
+The HTTP job service writes to `PromptStore` directly. Submit and retry
+return `202` once the store write succeeds. They don't wait for an
+execution slot or a runner result. Read, list, and cancel use the store
+without going through the execution queue.
+
+One Agent Proc instance uses Hive Queue to deliver work-available signals,
+not job payloads. The execution actor claims the oldest pending job from
+`PromptStore`, which is the only job backlog. A slot stays occupied until
+the runner exits, output is saved, and the terminal write settles. The
+default is one slot. Raising `max_concurrent_jobs` allows jobs to finish
+out of order without changing FIFO claim order.
+
 ## Configuration reference
 
 Configuration is read once at startup. Restart the server to apply changes.
@@ -106,7 +122,8 @@ Codex and keeps jobs durably in SQLite:
 
 Keep the SQLite database directory, including its WAL files, on persistent
 storage. Use one server process per database. On restart, pending jobs keep
-their queue positions. A job left processing becomes `ERROR` with
+their queue positions, even if the process stopped after saving a job but
+before signaling the actor. A job left processing becomes `ERROR` with
 `PROMPT_INTERRUPTED` and retains its saved output. The server never retries
 it automatically.
 
@@ -155,7 +172,8 @@ called by multiple jobs at once.
 ### Bind routes and select the agent
 
 Route handlers use normal FastAPI signatures. `JobsDependency` injects the
-shared job service, so the POST handler queues a job and returns immediately.
+shared job service, so the POST handler saves a job and returns without
+waiting for execution.
 The route chooses the agent by its registered name. Clients don't need to
 supply an agent name. A route like `summary_info` can respond without queuing
 anything.
@@ -213,8 +231,9 @@ reference it. The server won't substitute a different agent.
 - [server.py](src/prompt_server/server.py) composes the app and owns startup and shutdown.
 - [api.py](src/prompt_server/api.py) handles HTTP authentication, validation, and response formatting.
   [jobs.py](src/prompt_server/jobs.py) resolves agent names and invokes atomic store operations.
-- [worker.py](src/prompt_server/worker.py) claims jobs, manages execution slots, and persists attempt
-  output. [agents.py](src/prompt_server/agents.py) adapts the selected CLI.
+- [worker.py](src/prompt_server/worker.py) adapts the Agent Proc execution actor to the store
+  and supervises each attempt through cleanup and persistence. [agents.py](src/prompt_server/agents.py)
+  adapts the selected CLI.
 - [store.py](src/prompt_server/store.py) defines job state and the in-memory implementation.
   [sqlite_store.py](src/prompt_server/sqlite_store.py) implements the same contract with durable transactions.
 - [sse.py](src/prompt_server/sse.py) coordinates snapshots and event publication with committed writes
