@@ -107,10 +107,28 @@ module. Test FIFO reads, an open empty buffer, draining after close,
 and a waiting reader waking on close. Reuse the existing mock, live
 adapter, console, overflow, and SSE regression tests.
 
+## 3C. PromptQueue Structure and JobError Ownership
+
+**Status** — Planned. Commit the job error factory tests before changing
+runtime code.
+
+Reorganize `prompt_queue.py` using the class member order from the
+[RC.2 spec](spec-rc2.md#promptqueue-code-organization-and-job-errors).
+Document the purpose of its imports, classes, and methods. Keep a shared
+private logger on `PromptQueue`.
+
+Put the named factories for standard saved job errors on `JobError`.
+Have `PromptQueue` choose a factory when an attempt fails and have live
+shutdown and SQLite recovery share `JobError.interrupted()`. Verify the
+factory values and reuse the existing failure, shutdown, recovery, and
+SSE tests. Preserve saved error codes and messages, logging behavior,
+and the queue, HTTP, and SSE contracts.
+
 ## 4. Qualify and release
 
-**Status** — Verification passed after Milestone 3B. Merge, version
-update, and release tag remain pending review.
+**Status** — Verification passed after Milestone 3B. Requalification
+follows Milestone 3C. Merge, version update, and release tag remain
+pending review.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
 Verify RAG DB with the direct handler binding and existing route API.

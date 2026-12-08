@@ -122,6 +122,44 @@ reads the buffer directly. The handler's returned string supplies the
 final response, whether or not the handler emitted any chunks. The queue
 settles output and terminal persistence before releasing the slot.
 
+### PromptQueue code organization and job errors
+
+Start with `prompt_queue.py`. Keep the main `PromptQueue` class above
+its private supporting classes. Within each class, use this order and
+omit empty sections:
+
+1. Class fields
+2. Constructor
+3. Properties
+4. Public instance methods
+5. Private instance methods
+6. Class methods
+7. Static methods
+
+Comment imports by what they do in this file. Related imports may share
+a comment that covers their roles. In particular, distinguish Agent
+Proc's check-worker context and required runner binding from the shared
+runner that a job handler actually uses. Give each class and method a
+short description of its responsibility.
+
+`PromptQueue` keeps a private class logger shared by all instances.
+Keep the existing logger name and diagnostic behavior. Logging is for
+operator diagnostics, not for constructing a job's saved error.
+
+`JobError` owns the standard saved job error records. Define named static
+factories on `JobError` for `interrupted()`, `runner_failed()`,
+`output_overflow()`, `output_store_failed()`, and
+`agent_not_registered()`. A factory returns a `JobError` rather than
+raising an exception. If a factory needs runtime details, pass them as
+arguments. The code that detects a failure chooses the factory. Both
+live interruption in `PromptQueue` and SQLite startup recovery use
+`JobError.interrupted()`.
+
+Preserve the existing saved codes and messages, including
+`RUNNER_FAILED` for output overflow. Keep private diagnostics out of
+saved errors and client responses. Do not add `PromptQueueError` unless
+a separate queue-level exception needs to be caught by a caller.
+
 ## HTTP acceptance and execution
 
 - A submit or retry returns `202` after its store operation succeeds.
@@ -215,6 +253,10 @@ previously interrupted attempt.
    order, and ends after close, including when a reader is already
    waiting. Keep the existing live and mock output behavior, including
    persistence before SSE, console diagnostics, and overflow handling.
+9. Verify the `JobError` factories return the existing codes and messages,
+   and that live interruption and SQLite recovery still record the same
+   error. Reuse the existing failure and SSE tests. Review the class order,
+   import comments, and logger placement in `prompt_queue.py`.
 
 No multi-process scheduling, new persistence backend, or Hive Queue API
 changes are in scope for this candidate.
