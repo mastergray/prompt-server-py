@@ -1,7 +1,7 @@
 """Public entry point for composing a Prompt Server application."""
 
-from .agents import Agent, AgentContext, OutputEvent, OutputSink
-from .api import JobResponse, JobsDependency, PromptRequest, serialize_job
+from .queue.agents import Agent, AgentContext, OutputEvent, OutputSink
+from .api.routes import JobResponse, JobsDependency, PromptRequest, serialize_job
 from .config import RunnerSettings, ServerSettings
 from .server import PromptServer, create_server
 

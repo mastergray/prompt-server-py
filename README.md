@@ -228,16 +228,18 @@ reference it. The server won't substitute a different agent.
 
 ## Code map
 
-- [server.py](src/prompt_server/server.py) composes the app and owns startup and shutdown.
-- [api.py](src/prompt_server/api.py) handles HTTP authentication, validation, and response formatting.
-  [jobs.py](src/prompt_server/jobs.py) resolves agent names and invokes atomic store operations.
-- [worker.py](src/prompt_server/worker.py) adapts the Agent Proc execution actor to the store
-  and supervises each attempt through cleanup and persistence. [agents.py](src/prompt_server/agents.py)
-  adapts the selected CLI.
-- [store.py](src/prompt_server/store.py) defines job state and the in-memory implementation.
-  [sqlite_store.py](src/prompt_server/sqlite_store.py) implements the same contract with durable transactions.
-- [sse.py](src/prompt_server/sse.py) coordinates snapshots and event publication with committed writes
-  without waiting on subscribers.
+- [server.py](src/prompt_server/server.py) exposes `PromptServer`. Bind agents and routes there,
+  then call `.build()` or `.launch()`. It owns startup and shutdown.
+- [storage/](src/prompt_server/storage) defines job state and atomic transitions for the memory
+  and SQLite stores.
+- [queue/](src/prompt_server/queue) adapts Agent Proc to claim and run stored jobs. It also contains
+  the agent interfaces and Claude/Codex runner adapters.
+- [api/](src/prompt_server/api) handles HTTP authentication, job routes, response models, and SSE.
+- [jobs.py](src/prompt_server/jobs.py) connects the API to storage and signals the queue when work
+  becomes available.
+
+Extension code can keep using `from prompt_server import ...`. The original
+module import paths still work.
 
 ## Verification
 

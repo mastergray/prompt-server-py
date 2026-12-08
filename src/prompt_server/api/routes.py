@@ -20,7 +20,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .store import Job, JobFilters, JobOperationError, JobPage, JobStatus, StoreUnavailable
+from ..storage.store import Job, JobFilters, JobOperationError, JobPage, JobStatus, StoreUnavailable
 
 _RFC3339 = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"

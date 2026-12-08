@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 
-from .agents import Agent
+from .queue.agents import Agent
 from .config import ConfigurationError
-from .sse import JobEvents, status_event
-from .store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
+from .api.sse import JobEvents, status_event
+from .storage.store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
 
 
 class Jobs:

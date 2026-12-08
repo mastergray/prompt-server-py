@@ -14,6 +14,9 @@ signals without job IDs or prompt text.
 - SQLite startup finds pending work even if the previous process exited
   between saving a job and signaling the actor. Interrupted attempts
   become `ERROR` with `PROMPT_INTERRUPTED` and require a manual retry.
+- The code is grouped into `storage/`, `queue/`, and `api/`. `PromptServer`
+  remains the entry point for binding routes and agents. Existing import
+  paths still work.
 
 ## Upgrading from RC.1
 
@@ -24,7 +27,7 @@ event contract are unchanged.
 
 ## Qualification
 
-- Prompt Server passed 162 local tests and both Docker restart checks.
+- Prompt Server passed 169 local tests and both Docker restart checks.
 - Authenticated Claude Sonnet and Codex CLIs each passed five live tests
   covering saved output, final results, SSE, overlapping jobs, and cleanup.
 - All 210 offline tests in `rag-db-py` at `3c2fe25` passed against this

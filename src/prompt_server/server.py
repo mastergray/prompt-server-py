@@ -10,7 +10,7 @@ from typing import Self
 import uvicorn
 from fastapi import FastAPI
 
-from .agents import (
+from .queue.agents import (
     Agent as Agent,
     AgentContext as AgentContext,
     AgentFactory as AgentFactory,
@@ -22,7 +22,7 @@ from .agents import (
     RunnerFactory as RunnerFactory,
     build_prompt_agent,
 )
-from .api import (
+from .api.routes import (
     JobResponse as JobResponse,
     JobService as JobService,
     JobsDependency as JobsDependency,
@@ -38,10 +38,10 @@ from .api import (
 )
 from .config import ConfigurationError, ServerSettings, child_environment, read_token, validate_settings
 from .jobs import Jobs
-from .sqlite_store import SQLitePromptStore
-from .sse import JobEvents, stream_prompt_events
-from .store import MemoryPromptStore, PromptStore
-from .worker import Execution, print_output
+from .storage.sqlite import SQLitePromptStore
+from .api.sse import JobEvents, stream_prompt_events
+from .storage.store import MemoryPromptStore, PromptStore
+from .queue.worker import Execution, print_output
 
 StoreFactory = Callable[[], PromptStore]
 RouteHandler = Callable[..., object]
