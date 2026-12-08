@@ -82,19 +82,38 @@ adding standalone `contracts.py` modules.
 | File | Responsibility |
 | --- | --- |
 | `prompt_queue.py` | Define `PromptQueue`. Own Agent Proc startup and shutdown, the handler registry, claiming and dispatching jobs, and the entire attempt lifecycle through persistence and slot release. Do not split attempt orchestration into a separate component. |
-| `queue_messages.py` | Define the typed `CheckForJobs` message carried by Hive Queue. |
-| `prompt_output.py` | Define `PromptOutput`, the private, bounded buffer for one attempt's live chunks. |
-| `runner/prompt_runner.py` | Define `PromptRunner`, the adapter over Agent Proc's existing Claude and Codex CLI runners. Keep the shared `Runner`, `OutputEvent`, and `OutputSink` types alongside it. Do not implement separate live provider runners. |
+| `prompt_queue_messages.py` | Define the typed `CheckForJobs` message carried by Hive Queue. |
+| `prompt_output.py` | Define `PromptOutputEvent` and `OutputSink` alongside `PromptOutput`, the private, bounded handoff for one attempt's streamed runner response. |
+| `runner/prompt_runner.py` | Define `PromptRunner`, the adapter over Agent Proc's existing Claude and Codex CLI runners, alongside the shared `Runner` interface. Do not implement separate live provider runners. |
 | `runner/mock_runner.py` | Define `MockRunner`, the local profile that implements the same runner interface without using a model provider. |
 | `agents/__init__.py` | Define the `Agent` handler signature without a Prompt Server context wrapper. |
 | `agents/prompt_agent.py` | Define the built-in `prompt_agent` handler. Give other built-in handlers their own files as they are added. |
 
-The per-attempt `emit` callback accepts live chunks synchronously into
-`PromptOutput`. `PromptQueue` drains that buffer in order while the
-handler runs so the callback never has to wait for an async store write.
-The buffer is not a Hive Queue message stream. It does not assemble the
-final answer or publish SSE. Buffer overflow fails the attempt rather
-than silently dropping output and reporting success.
+A `PromptOutputEvent` is one chunk of a runner's streamed response. It
+contains a `stdout` or `stderr` stream label and the chunk text.
+`OutputSink` is the synchronous callback that accepts it. Both the live
+and mock runners import these types from `prompt_output.py`. The output
+module does not import either runner, and the mock does not import the
+live adapter. Replace the public `OutputEvent` name with
+`PromptOutputEvent` and keep the public `OutputSink` name.
+
+`PromptQueue` owns each `PromptOutput` instance and controls when it
+closes. The handler gets the synchronous `emit(event)` callback and can
+forward it to the runner without accessing the buffer. The queue's one
+output drain gets the async `read_next()` callback, not the buffer
+instance, its internal queue, or its lifecycle methods. No reader class
+or subclass is needed.
+
+`read_next()` removes the next chunk in FIFO order and waits when the
+buffer is open and empty. Closing the buffer wakes a waiting reader.
+Chunks already accepted remain readable, and `read_next()` returns
+`None` only once the buffer is closed and empty. There is one reader per
+attempt. Reading is not a broadcast mechanism for agents or SSE.
+
+The buffer carries what the runner emits while it is running. It is not
+a Hive Queue message stream and does not assemble the final answer or
+publish SSE. Buffer overflow fails the attempt rather than silently
+dropping output and reporting success.
 
 `PromptQueue` saves stdout as an intermediate job preview before the
 event publisher exposes the committed update. Stderr goes to the console
@@ -189,6 +208,13 @@ previously interrupted attempt.
    Submit to `POST /prompt` and verify predictable saved output, SSE
    events, and a deterministic final result. Confirm Claude Sonnet remains
    the default when no runner profile is selected.
+8. Verify `prompt_output.py` owns `PromptOutputEvent` and `OutputSink` and
+   that both public exports refer to those same types. Verify
+   `CheckForJobs` is defined in `prompt_queue_messages.py`. Verify the read
+   callback waits on an open, empty buffer, drains accepted chunks in
+   order, and ends after close, including when a reader is already
+   waiting. Keep the existing live and mock output behavior, including
+   persistence before SSE, console diagnostics, and overflow handling.
 
 No multi-process scheduling, new persistence backend, or Hive Queue API
 changes are in scope for this candidate.

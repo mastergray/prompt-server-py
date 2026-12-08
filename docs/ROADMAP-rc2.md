@@ -56,7 +56,7 @@ period expires. No new attempts start after halt. Active runners are
 reaped, and a terminal-write failure blocks new starts without causing the
 runner to execute again.
 
-## 3. PromptQueue Refactoring
+## 3A. PromptQueue Refactoring
 
 **Status** — Complete. Acceptance tests landed in `8263fcf` before the
 implementation. The mock profile, direct handler arguments, and new queue
@@ -83,10 +83,34 @@ Reuse the existing regression tests for FIFO claims, duplicate
 `CheckForJobs` messages, output overflow, persistence before SSE, slot
 release, and recovery.
 
+## 3B. PromptOutput Ownership and Read Interface
+
+**Status** — Planned. Commit the output ownership and read callback
+tests before implementation.
+
+Rename `OutputEvent` to `PromptOutputEvent` and move it and `OutputSink`
+into `prompt_output.py` alongside `PromptOutput`, the handoff for the
+streamed runner response. Have the live and mock runners use the output
+module directly. Rename `queue_messages.py` to
+`prompt_queue_messages.py`. Keep the handler signature, output ordering,
+overflow behavior, and SSE contract unchanged.
+
+Keep `PromptQueue` in charge of buffer lifetime. Give the single drain
+loop an async `read_next()` callback instead of the `PromptOutput`
+instance. The handler still gets only `emit`. Do not add a reader
+subclass, another queue, or output fan-out.
+
+Verify the public `PromptOutputEvent` and `OutputSink` exports resolve to
+the types in the output module and that `CheckForJobs` uses the renamed
+module. Test FIFO reads, an open empty buffer, draining after close,
+and a waiting reader waking on close. Reuse the existing mock, live
+adapter, console, overflow, and SSE regression tests.
+
 ## 4. Qualify and release
 
-**Status** — Verification passed after PromptQueue Refactoring. Merge,
-version update, and release tag remain pending review.
+**Status** — Verification passed after Milestone 3A. Requalification,
+merge, version update, and release tag remain pending Milestone 3B and
+review.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
 Verify RAG DB with the direct handler binding and existing route API.
