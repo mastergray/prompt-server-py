@@ -48,6 +48,12 @@ def test_codex_configuration_uses_the_cli_default_model_and_correct_command(tmp_
     assert RunnerSettings(provider="codex") == settings.runner
 
 
+def test_runner_defaults_to_claude_sonnet_when_omitted(tmp_path: Path) -> None:
+    """The credential-free mock is opt-in and must not replace the default."""
+    runner = load_settings(config_file(tmp_path, {"bearer_token_env": TOKEN_ENV})).runner
+    assert (runner.provider, runner.model, runner.command) == ("claude", "sonnet", "claude")
+
+
 def test_codex_can_select_an_explicit_model_and_command(tmp_path: Path) -> None:
     path = config_file(tmp_path, {
         "bearer_token_env": TOKEN_ENV, "runner": {"provider": "codex", "model": "configured-model", "command": "/bin/cli"},

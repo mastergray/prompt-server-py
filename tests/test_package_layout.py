@@ -13,7 +13,10 @@ import prompt_server
     [
         ("api", ("routes", "sse")),
         ("jobs", ("service",)),
-        ("queue", ("agents", "agents.prompt", "dispatch", "runner_adapter")),
+        ("queue", (
+            "prompt_queue", "queue_messages", "prompt_output", "runner", "runner.prompt_runner",
+            "runner.mock_runner", "agents", "agents.prompt_agent",
+        )),
         ("server", ("app", "cli", "config")),
         ("storage", ("sqlite", "store")),
     ],
@@ -39,5 +42,12 @@ def test_top_level_server_remains_the_entry_point() -> None:
     server = import_module("prompt_server.server")
     assert prompt_server.PromptServer is server.PromptServer
     assert prompt_server.create_server is server.create_server
-    assert prompt_server.AgentContext is agents.AgentContext
+    assert prompt_server.Agent is agents.Agent
     assert prompt_server.JobsDependency is api.JobsDependency
+
+
+def test_prompt_server_does_not_export_a_second_agent_context() -> None:
+    """Agent Proc alone exposes a context for its queue worker."""
+    agents = import_module("prompt_server.queue.agents")
+    assert not hasattr(prompt_server, "AgentContext")
+    assert not hasattr(agents, "AgentContext")
