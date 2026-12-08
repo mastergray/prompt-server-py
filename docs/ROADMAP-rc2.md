@@ -109,8 +109,9 @@ adapter, console, overflow, and SSE regression tests.
 
 ## 3C. PromptQueue Structure and JobError Ownership
 
-**Status** — Planned. Commit the job error factory tests before changing
-runtime code.
+**Status** — Complete. The error factory tests landed in `c648dbf`
+before implementation. Local, Docker, live-runner, and downstream
+verification passed with the existing saved codes and messages.
 
 Reorganize `prompt_queue.py` using the class member order from the
 [RC.2 spec](spec-rc2.md#promptqueue-code-organization-and-job-errors).
@@ -126,9 +127,8 @@ and the queue, HTTP, and SSE contracts.
 
 ## 4. Qualify and release
 
-**Status** — Verification passed after Milestone 3B. Requalification
-follows Milestone 3C. Merge, version update, and release tag remain
-pending review.
+**Status** — Verification passed after Milestone 3C. Merge, version
+update, and release tag remain pending review.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
 Verify RAG DB with the direct handler binding and existing route API.

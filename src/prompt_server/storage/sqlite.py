@@ -77,13 +77,15 @@ class SQLitePromptStore(PromptStore):
 
     async def recover_interrupted(self) -> None:
         """Preserve previews and mark all abandoned claims terminal in one transaction."""
+        interrupted = JobError.interrupted()
 
         def recover(db: sqlite3.Connection) -> None:
+            """Apply the same saved error as live interruption without changing previews."""
             db.execute(
-                """UPDATE jobs SET status = 'ERROR', error_code = 'PROMPT_INTERRUPTED',
-                          error_message = 'The job was interrupted.', finished_at = ?
+                """UPDATE jobs SET status = 'ERROR', error_code = ?,
+                          error_message = ?, finished_at = ?
                    WHERE status = 'PROCESSING'""",
-                (_now(),),
+                (interrupted.code, interrupted.message, _now()),
             )
 
         await self._run(recover, write=True)

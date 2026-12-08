@@ -28,6 +28,9 @@ dispatches each claimed prompt directly to its registered handler.
 - `PromptOutput` owns the streamed output types and gives the queue's
   drain loop a `read_next()` callback. The queue still owns persistence,
   and SSE delivery is unchanged.
+- `JobError` owns the standard saved failure records. Live shutdown and
+  SQLite recovery share the same interruption factory without changing
+  the saved code or message.
 
 ## Upgrading from RC.1
 
@@ -75,7 +78,7 @@ server.agent("custom", handle)
 
 ## Qualification
 
-- Prompt Server passed 178 local tests and both Docker restart checks.
+- Prompt Server passed 183 local tests and both Docker restart checks.
 - Authenticated Claude Sonnet and Codex CLIs each passed five live tests
   covering saved output, final results, SSE, overlapping jobs, and cleanup.
 - All 210 offline tests passed in a temporary copy of `rag-db-py` at
