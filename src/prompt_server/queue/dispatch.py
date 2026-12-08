@@ -5,17 +5,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from threading import Lock
 
-from agent_proc import (
-    AgentContext, AgentProc, AgentProcConfig, LLMRunner, LLMRunnerConfig, LLMRunnerResult, LLMRunnerRunConfig,
-)
+from agent_proc import AgentContext as DispatchContext
+from agent_proc import AgentProc, AgentProcConfig, LLMRunner, LLMRunnerConfig, LLMRunnerResult, LLMRunnerRunConfig
 
-from .agents import Agent, ConsoleSink, OutputEvent
 from ..api.sse import Event, JobEvents, outcome_event, status_event
 from ..storage.store import Job, JobError, PromptStore, StoreUnavailable
+from .agents import Agent, AgentContext
+from .runner_adapter import OutputEvent, Runner
+
+ConsoleSink = Callable[[int, OutputEvent], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
 _STORE_RETRY_SECONDS = 0.1
@@ -87,15 +89,16 @@ class _StoreBackedRunner(LLMRunner):
         raise RuntimeError("Execution must use the stored job's registered agent.")
 
 
-class Execution:
-    """Use Agent Proc slots to run jobs claimed from the authoritative store."""
+class PromptQueue:
+    """Schedule stored jobs and run named agents with one shared runner."""
 
     def __init__(
-        self, store: PromptStore, agents: Mapping[str, Agent], console: ConsoleSink, capacity: int,
+        self, store: PromptStore, runner: Runner, agents: Mapping[str, Agent], console: ConsoleSink, capacity: int,
         events: JobEvents, *, max_concurrent_jobs: int = 1,
     ) -> None:
         """Bind the actor and initialize lifecycle and storage guards."""
         self._store = store
+        self._runner = runner
         self._agents = agents
         self._console = console
         self._capacity = capacity
@@ -135,7 +138,7 @@ class Execution:
         self._interrupt.set()
         await self._settled.wait()
 
-    def notify(self) -> None:
+    def notify_work_available(self) -> None:
         """Keep at most one pending work signal regardless of backlog size."""
         if not self._queue.is_active or self._stop.is_set() or self._terminal_blockers:
             return
@@ -155,7 +158,7 @@ class Execution:
     # Claim scheduling and slots #
     ##############################
 
-    async def _execute(self, ctx: AgentContext) -> None:
+    async def _execute(self, ctx: DispatchContext) -> None:
         """Claim once and retain the Agent Proc slot until the attempt settles."""
         self._settled.clear()
         try:
@@ -166,7 +169,7 @@ class Execution:
                     logger.error("The store is unavailable. Job claiming is paused.")
                 self._claim_failed = True
                 await self._wait_for_store()
-                self.notify()
+                self.notify_work_available()
                 return
             self._claim_failed = False
             if job is None:
@@ -174,9 +177,9 @@ class Execution:
             # A successful claim hints that other work may also be present.
             # Let spare slots check without waiting for this runner to finish.
             if self._queue.in_flight < self._queue.concurrency:
-                self.notify()
+                self.notify_work_available()
             await self._run_claim(job)
-            self.notify()
+            self.notify_work_available()
         finally:
             ctx.done()
             if not self._queue.in_flight:
@@ -254,7 +257,8 @@ class Execution:
         try:
             if self._stop.is_set():
                 raise asyncio.CancelledError
-            return await agent.run(job.prompt, emit=handoff.emit)
+            context = AgentContext(runner=self._runner, emit=handoff.emit)
+            return await agent(job.prompt, context)
         finally:
             handoff.close()
 

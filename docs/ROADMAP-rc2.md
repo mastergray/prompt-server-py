@@ -35,8 +35,8 @@ slot by default and preserve the existing opt-in concurrency setting.
 This milestone passes when the old scheduling loop is gone, idle wake-ups
 and FIFO claims work, and the actor holds its slot through output delivery,
 runner cleanup, and the terminal write. An ordinary runner failure affects
-only that job. Keep public route, agent registration, and SSE behavior
-unchanged.
+only that job. Keep public HTTP and SSE behavior unchanged. The Python
+extension API binds async handlers directly, replacing startup factories.
 
 ## 2. Verify recovery and shutdown
 
@@ -62,8 +62,8 @@ runner to execute again.
 remain pending review.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
-Verify the RAG DB integration still works through the existing custom-agent
-and route APIs. Update the README and release notes with the verified
+Verify RAG DB with the direct handler binding and existing route API.
+Update the README and release notes with the verified
 behavior. Results are recorded in the [RC.2 release notes](RELEASE-rc2.md).
 
 Push `rc.2` as a separate branch before merging into `main`. Once the

@@ -5,43 +5,30 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from inspect import iscoroutinefunction
 from typing import Self
 
 import uvicorn
 from fastapi import FastAPI
 
-from .queue.agents import (
-    Agent as Agent,
-    AgentContext as AgentContext,
-    AgentFactory as AgentFactory,
-    AgentProcRunner,
-    ConsoleSink as ConsoleSink,
-    OutputEvent as OutputEvent,
-    OutputSink as OutputSink,
-    Runner as Runner,
-    RunnerFactory as RunnerFactory,
-    build_prompt_agent,
-)
-from .api.routes import (
-    JobResponse as JobResponse,
-    JobService as JobService,
-    JobsDependency as JobsDependency,
-    PromptRequest as PromptRequest,
+from ..api.routes import (
     RequestPolicy,
     cancel_prompt,
-    get_job_service as get_job_service,
     install_error_handlers,
     list_prompts,
     read_prompt,
     retry_prompt,
     submit_prompt,
 )
+from ..api.sse import JobEvents, stream_prompt_events
+from ..jobs.service import Jobs
+from ..queue.agents import Agent
+from ..queue.agents.prompt import prompt_agent
+from ..queue.dispatch import ConsoleSink, PromptQueue, print_output
+from ..queue.runner_adapter import PromptRunner, RunnerFactory
+from ..storage.sqlite import SQLitePromptStore
+from ..storage.store import MemoryPromptStore, PromptStore
 from .config import ConfigurationError, ServerSettings, child_environment, read_token, validate_settings
-from .jobs import Jobs
-from .storage.sqlite import SQLitePromptStore
-from .api.sse import JobEvents, stream_prompt_events
-from .storage.store import MemoryPromptStore, PromptStore
-from .queue.worker import Execution, print_output
 
 StoreFactory = Callable[[], PromptStore]
 RouteHandler = Callable[..., object]
@@ -76,24 +63,26 @@ class PromptServer:
         ):
             raise ConfigurationError("The output buffer capacity must be positive.")
         self._settings = settings
-        self._runner_factory = runner_factory or AgentProcRunner
+        self._runner_factory = runner_factory or PromptRunner
         self._store_factory = store_factory
         self._console_sink = console_sink or print_output
         self._output_buffer_capacity = output_buffer_capacity
-        self._agents: dict[str, AgentFactory] = {}
+        self._agents: dict[str, Agent] = {}
         self._routes: dict[tuple[str, str], _Route] = {}
 
     ################################
     # Agent and route registration #
     ################################
 
-    def agent(self, name: str, factory: AgentFactory) -> Self:
-        """Register an agent to be constructed once per startup."""
+    def agent(self, name: str, handler: Agent) -> Self:
+        """Bind an async job handler by name without invoking it."""
         if not name or name != name.strip():
             raise ConfigurationError("Agent names must be nonblank and have no surrounding whitespace.")
         if name in self._agents:
             raise ConfigurationError(f"Agent {name!r} is already registered.")
-        self._agents[name] = factory
+        if not (iscoroutinefunction(handler) or iscoroutinefunction(getattr(handler, "__call__", None))):
+            raise ConfigurationError("An agent must be an async handler accepting a prompt and an AgentContext.")
+        self._agents[name] = handler
         return self
 
     def GET(self, path: str, handler: RouteHandler, **options: object) -> Self:
@@ -132,31 +121,28 @@ class PromptServer:
         """Create a FastAPI app without opening a listening socket."""
         settings = self._settings
         validate_settings(settings)
-        # A built app gets a fixed registry. Factories run at startup, not
-        # while registering routes or building an app for an ASGI host.
-        factories = dict(self._agents)
+        # A built app gets a fixed registry. Handlers run only for claimed jobs.
+        agents = dict(self._agents)
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             token = read_token(settings)
             runner = self._runner_factory(settings.runner, child_environment(settings))
-            context = AgentContext(runner)
-            agents = {name: factory(context) for name, factory in factories.items()}
             async with AsyncExitStack() as resources:
                 store = await self._open_store(resources)
                 events = JobEvents(store)
-                execution = Execution(
-                    store, agents, self._console_sink, self._output_buffer_capacity, events,
+                queue = PromptQueue(
+                    store, runner, agents, self._console_sink, self._output_buffer_capacity, events,
                     max_concurrent_jobs=settings.max_concurrent_jobs,
                 )
-                jobs = Jobs(store, agents, execution.notify, settings.max_prompt_bytes, events)
+                jobs = Jobs(store, frozenset(agents), queue.notify_work_available, settings.max_prompt_bytes, events)
                 # Durable recovery has already run. Don't publish the job
                 # service or claim work until saved jobs can be routed.
                 await jobs.validate_pending_agents()
                 app.state.job_events = events
                 app.state.jobs = jobs
                 app.state.bearer_token = token
-                await execution.start()
+                await queue.start()
                 try:
                     yield
                 finally:
@@ -165,7 +151,7 @@ class PromptServer:
                     try:
                         # Keep the store and event hub alive for the final
                         # writes from jobs finishing during shutdown.
-                        await execution.stop(settings.shutdown_grace_ms)
+                        await queue.stop(settings.shutdown_grace_ms)
                     finally:
                         events.close()
                         del app.state.job_events
@@ -226,7 +212,7 @@ def create_server(
             settings, runner_factory=runner_factory, store_factory=store_factory,
             console_sink=console_sink, output_buffer_capacity=output_buffer_capacity,
         )
-        .agent("prompt", build_prompt_agent)
+        .agent("prompt", prompt_agent)
         .POST("/prompt", submit_prompt, status_code=202)
         .GET("/prompt/{id}", read_prompt)
         .GET("/prompt/{id}/events", stream_prompt_events)

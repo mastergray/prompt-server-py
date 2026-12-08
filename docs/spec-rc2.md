@@ -2,7 +2,7 @@
 
 **Status** — Draft for `v0.1.0-rc.2`. This is an architecture delta to the
 [RC.1 spec](spec.md), not a description of behavior already shipped. Keep
-the RC.1 public HTTP, configuration, runner registration, and SSE contracts
+the RC.1 public HTTP, configuration, and SSE contracts
 unless this draft explicitly changes them.
 
 ## Agreed topology
@@ -14,9 +14,9 @@ bootstrap, and the event publisher are adapters, not actors.
 
 | Component | Responsibility |
 | --- | --- |
-| HTTP routes | Authenticate and validate requests, including the assigned agent where applicable. Use `PromptStore` directly to submit, read, cancel, or retry. After a successful submit or retry, signal that work is available. |
+| HTTP routes and job service | Authenticate and validate requests, including the assigned agent where applicable. The job service uses `PromptStore` directly to submit, read, cancel, or retry. After a successful submit or retry, it signals that work is available. |
 | `PromptStore` | Own the authoritative pending backlog, FIFO claim order, job history, and atomic attempt transitions. Keep `claim_next()` for both memory and SQLite. |
-| Agent Proc execution actor | Receive a work-available signal, claim the oldest pending job, and invoke its assigned agent within the same execution slot. Record output and the terminal outcome before releasing the slot. |
+| `PromptQueue` | Own the Agent Proc execution actor. The actor receives a wake-up, claims the oldest pending job, and invokes its assigned handler in the same slot. Record output and the terminal outcome before releasing the slot. |
 | Event publisher | Publish committed state and output through the existing SSE adapter. Slow subscribers do not occupy runner slots. |
 
 Hive Queue schedules actor invocations, not stored jobs. A work-available
@@ -24,6 +24,21 @@ message does not contain a prompt, job ID, or second copy of the pending
 backlog. The store is the only source of truth for what remains runnable.
 There is no control queue and no separate HTTP control actor. Do not
 change or fork Hive Queue or Agent Proc.
+
+## Python agent binding
+
+`PromptServer.agent(name, handler)` binds an async handler directly. Its
+signature is `async def handler(prompt: str, context: AgentContext) -> str`.
+This replaces the RC.1 startup factory contract. The server snapshots the
+registry when building the app and does not call a handler until its job
+is claimed.
+
+`PromptQueue` creates a context for each attempt with the shared runner
+and that attempt's output callback. `PromptRunner` adapts the configured
+Agent Proc Claude or Codex runner to the common output interface. A
+handler can use, reuse, or ignore that runner. The built-in `prompt`
+handler passes the stored text through and forwards output to
+`context.emit`. Registering a handler does not add an Agent Proc actor.
 
 ## HTTP acceptance and execution
 
@@ -99,8 +114,9 @@ previously interrupted attempt.
    Verify no new claims after halt, active runners are reaped, and only a
    failed terminal write is retried.
 5. Run the shared store, output, and SSE tests with memory and SQLite.
-   Smoke-test a downstream app using the existing custom-agent and route
-   APIs without requiring it to manage the execution actor.
+   Smoke-test a downstream app using the direct handler binding and
+   existing route API. Verify registration and startup don't invoke
+   handlers and that each attempt has its own output context.
 
 No multi-process scheduling, new persistence backend, or Hive Queue API
 changes are in scope for this candidate.

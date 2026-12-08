@@ -3,33 +3,20 @@
 from __future__ import annotations
 
 from argparse import ArgumentParser
-from dataclasses import dataclass
 from pathlib import Path
 
 from prompt_server import (
-    Agent, AgentContext, JobResponse, JobsDependency, OutputSink, PromptRequest,
+    AgentContext, JobResponse, JobsDependency, PromptRequest,
     PromptServer, ServerSettings, create_server, serialize_job,
 )
-from prompt_server.agents import RunnerFactory
-from prompt_server.config import load_settings
+from prompt_server.queue.runner_adapter import RunnerFactory
+from prompt_server.server.config import load_settings
 
 
-@dataclass(frozen=True, slots=True)
-class SummaryAgent:
-    """Turn a submitted prompt into a short summary using the configured runner."""
-
-    context: AgentContext
-
-    async def run(self, prompt: str, *, emit: OutputSink) -> str:
-        """Request a three-point summary while forwarding raw runner output."""
-        # Work on a local string so one invocation doesn't change the
-        # original stored prompt or the next job's input.
-        task = f"Summarize the following text in three concise bullet points.\n\n{prompt}"
-        return await self.context.runner.run(task, emit=emit)
-
-
-def build_summary_agent(context: AgentContext) -> Agent:
-    return SummaryAgent(context)
+async def summarize(prompt: str, context: AgentContext) -> str:
+    """Request a three-point summary while forwarding raw runner output."""
+    task = f"Summarize the following text in three concise bullet points.\n\n{prompt}"
+    return await context.runner.run(task, emit=context.emit)
 
 
 async def submit_summary(body: PromptRequest, jobs: JobsDependency) -> JobResponse:
@@ -46,7 +33,7 @@ def build_summary_server(
 ) -> PromptServer:
     return (
         create_server(settings, runner_factory=runner_factory)
-        .agent("summary", build_summary_agent)
+        .agent("summary", summarize)
         .POST("/summaries", submit_summary, status_code=202)
         .GET("/summary-info", summary_info)
     )

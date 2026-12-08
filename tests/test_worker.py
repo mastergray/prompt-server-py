@@ -8,9 +8,9 @@ from contextlib import AsyncExitStack
 import pytest
 from httpx import AsyncClient
 
-from prompt_server.config import ServerSettings
-from prompt_server.server import OutputEvent
-from prompt_server.store import JobError, MemoryPromptStore, StoreUnavailable
+from prompt_server.server.config import ServerSettings
+from prompt_server import OutputEvent
+from prompt_server.storage.store import JobError, MemoryPromptStore, StoreUnavailable
 from tests.support import (
     TOKEN_ENV, ControlledRunner, job_detail, local_client, make_server, submit, success,
     until_status, wait,

@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .config import ConfigurationError, load_settings
-from .server import create_server
+from .app import create_server
 
 
 def main(argv: Sequence[str] | None = None) -> None:

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from prompt_server import cli
-from prompt_server.config import ConfigurationError, RunnerSettings, ServerSettings, load_settings
+from prompt_server.server import cli
+from prompt_server.server.config import ConfigurationError, RunnerSettings, ServerSettings, load_settings
 from prompt_server.server import create_server
-from prompt_server.store import MemoryPromptStore
+from prompt_server.storage.store import MemoryPromptStore
 from tests.support import AUTH, TOKEN, TOKEN_ENV, ControlledRunner, local_client, success
 
 

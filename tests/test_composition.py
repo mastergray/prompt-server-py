@@ -8,11 +8,11 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from prompt_server.config import ConfigurationError, RunnerSettings, ServerSettings
-from prompt_server.server import (
+from prompt_server.server.config import ConfigurationError, RunnerSettings, ServerSettings
+from prompt_server import (
     AgentContext, JobResponse, JobsDependency, PromptRequest, PromptServer, create_server,
 )
-from prompt_server.store import JobError, MemoryPromptStore
+from prompt_server.storage.store import JobError, MemoryPromptStore
 from tests.support import (
     TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit, success, until_status,
 )
@@ -34,34 +34,35 @@ async def second_route(body: PromptRequest, jobs: JobsDependency) -> JobResponse
 
 @pytest.mark.asyncio
 async def test_fluent_routes_share_queue_and_retry_uses_the_original_agent() -> None:
-    builtin, first, second = ControlledRunner(), ControlledRunner(), ControlledRunner()
+    builtin, second = ControlledRunner(), ControlledRunner()
     failed = second.script("from other agent", error=RuntimeError("failed once"))
     failed.release()
-    factories: list[str] = []
+    handled: list[tuple[str, str, AgentContext]] = []
 
-    def first_factory(context: AgentContext) -> ControlledRunner:
-        assert context.runner is builtin
-        factories.append("first")
-        return first
+    async def first_agent(prompt: str, context: AgentContext) -> str:
+        """Use the configured runner with this attempt's output sink."""
+        handled.append(("first", prompt, context))
+        return await context.runner.run(f"first: {prompt}", emit=context.emit)
 
-    def second_factory(context: AgentContext) -> ControlledRunner:
-        assert context.runner is builtin
-        factories.append("second")
-        return second
+    async def second_agent(prompt: str, context: AgentContext) -> str:
+        """Use a different implementation without calling the shared runner."""
+        handled.append(("second", prompt, context))
+        return await second.run(prompt, emit=context.emit)
 
     server = make_server(builtin)
     assert (
-        server.agent("first", first_factory)
-        .agent("second", second_factory)
+        server.agent("first", first_agent)
+        .agent("second", second_agent)
         .POST("/alpha", first_route, status_code=202)
         .POST("/alias", first_route, status_code=202)
         .POST("/beta", second_route, status_code=202)
         .GET("/echo/{value}", echo_route)
         .DELETE("/echo/{value}", echo_route)
     ) is server
-    assert factories == []
+    assert handled == []
 
     async with local_client(server) as client:
+        assert handled == []
         for route, text, terminal in [
             ("/prompt", "default", "DONE"), ("/alpha", "from alpha", "DONE"),
             ("/alias", "from alias", "DONE"), ("/beta", "from other agent", "ERROR"),
@@ -76,9 +77,14 @@ async def test_fluent_routes_share_queue_and_retry_uses_the_original_agent() -> 
         failure(await client.post("/alpha", headers={"Authorization": ""}, json={"prompt": "no"}), 401, "UNAUTHORIZED")
         bad_path = await client.get("/echo/not-an-integer")
         assert bad_path.status_code == 400 and bad_path.json()["success"] is False
-    assert sorted(factories) == ["first", "second"]
-    assert builtin.calls == ["default"]
-    assert first.calls == ["from alpha", "from alias"]
+    assert [(name, prompt) for name, prompt, _ in handled] == [
+        ("first", "from alpha"), ("first", "from alias"),
+        ("second", "from other agent"), ("second", "from other agent"),
+    ]
+    contexts = [context for _, _, context in handled]
+    assert all(context.runner is builtin for context in contexts)
+    assert len({id(context) for context in contexts}) == len(contexts)
+    assert builtin.calls == ["default", "first: from alpha", "first: from alias"]
     assert second.calls == ["from other agent", "from other agent"]
 
 
@@ -126,16 +132,26 @@ async def test_startup_rejects_pending_work_for_missing_agent_without_mutating_i
 
 @pytest.mark.parametrize("kind", ["agent", "route"])
 def test_duplicate_registrations_fail_before_serving(kind: str) -> None:
-    def agent_factory(context: AgentContext) -> ControlledRunner:
-        return ControlledRunner()
+    async def agent(prompt: str, context: AgentContext) -> str:
+        return prompt
 
     with pytest.raises((ConfigurationError, ValueError)):
         server = PromptServer(ServerSettings(bearer_token_env=TOKEN_ENV))
         if kind == "agent":
-            server.agent("same", agent_factory).agent("same", agent_factory)
+            server.agent("same", agent).agent("same", agent)
         else:
             server.GET("/same/{value}", echo_route).GET("/same/{value}", echo_route)
         server.build()
+
+
+def test_synchronous_agent_factory_is_rejected_at_registration() -> None:
+    """Make the changed registration contract fail clearly, before serving jobs."""
+    def old_factory(context: AgentContext) -> ControlledRunner:
+        return ControlledRunner()
+
+    server = PromptServer(ServerSettings(bearer_token_env=TOKEN_ENV))
+    with pytest.raises(ConfigurationError, match="async handler"):
+        server.agent("factory", old_factory)
 
 
 def test_build_does_not_listen_and_launch_passes_configured_address(monkeypatch: pytest.MonkeyPatch) -> None:

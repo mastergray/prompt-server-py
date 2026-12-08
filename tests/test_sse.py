@@ -14,10 +14,10 @@ import pytest
 from fastapi import FastAPI
 from starlette.types import Message
 
-from prompt_server import sse
-from prompt_server.config import ServerSettings
+from prompt_server.api import sse
+from prompt_server.server.config import ServerSettings
 from prompt_server.server import PromptServer
-from prompt_server.store import Job, MemoryPromptStore, StoreUnavailable
+from prompt_server.storage.store import Job, MemoryPromptStore, StoreUnavailable
 from tests.support import (
     AUTH, TOKEN_ENV, ControlledRunner, failure, job_detail, make_server, submit, success, until_status, wait,
 )

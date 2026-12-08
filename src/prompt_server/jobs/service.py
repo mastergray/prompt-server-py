@@ -3,24 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 
-from .queue.agents import Agent
-from .config import ConfigurationError
-from .api.sse import JobEvents, status_event
-from .storage.store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
+from ..api.sse import JobEvents, status_event
+from ..server.config import ConfigurationError
+from ..storage.store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
 
 
 class Jobs:
     """Validate routing and input before invoking atomic store operations."""
 
     def __init__(
-        self, store: PromptStore, agents: Mapping[str, Agent], signal_work: Callable[[], None],
+        self, store: PromptStore, agent_names: frozenset[str], signal_work: Callable[[], None],
         max_prompt_bytes: int, events: JobEvents,
     ) -> None:
-        """Bind the store, agent registry, work signal, and event publisher."""
+        """Bind the store, known agent names, work signal, and event publisher."""
         self._store = store
-        self._agents = agents
+        self._agent_names = agent_names
         self._signal_work = signal_work
         self._max_prompt_bytes = max_prompt_bytes
         self._events = events
@@ -43,7 +42,7 @@ class Jobs:
         before_id = None
         while True:
             page = await self._store.list_jobs(filters=filters, limit=200, before_id=before_id)
-            missing.update(job.agent for job in page.items if job.agent not in self._agents)
+            missing.update(job.agent for job in page.items if job.agent not in self._agent_names)
             before_id = page.next_before_id
             if before_id is None:
                 break
@@ -116,7 +115,7 @@ class Jobs:
 
     def _require_agent(self, name: str) -> None:
         """Reject a submission or retry whose assigned agent is unavailable."""
-        if name not in self._agents:
+        if name not in self._agent_names:
             raise JobOperationError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
 
     def _ensure_accepting(self) -> None:

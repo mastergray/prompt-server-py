@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from prompt_server.config import RunnerSettings, ServerSettings
+from prompt_server.server.config import RunnerSettings, ServerSettings
 from prompt_server.server import create_server
 from tests.support import TOKEN_ENV, local_client, submit, until_status
 

@@ -20,10 +20,10 @@ import pytest
 import uvicorn
 from fastapi import FastAPI
 
-from prompt_server.config import RunnerSettings, ServerSettings
-from prompt_server.server import OutputEvent, create_server
-from prompt_server.store import JobStatus, MemoryPromptStore
-from prompt_server.worker import print_output
+from prompt_server.server.config import RunnerSettings, ServerSettings
+from prompt_server import OutputEvent, create_server
+from prompt_server.storage.store import JobStatus, MemoryPromptStore
+from prompt_server.queue.dispatch import print_output
 from tests.support import AUTH, TOKEN_ENV, job_detail, local_client, submit
 
 pytestmark = pytest.mark.asyncio

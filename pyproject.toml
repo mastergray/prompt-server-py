@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-prompt-server = "prompt_server.cli:main"
+prompt-server = "prompt_server.server.cli:main"
 
 [dependency-groups]
 dev = ["httpx", "pytest>=8", "pytest-asyncio>=0.26"]

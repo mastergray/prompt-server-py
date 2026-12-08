@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 
-from prompt_server.sqlite_store import SQLitePromptStore
-from prompt_server.store import (
+from prompt_server.storage.sqlite import SQLitePromptStore
+from prompt_server.storage.store import (
     Job, JobError, JobFilters, JobOperationError, JobStatus, MemoryPromptStore, PromptStore,
 )
 

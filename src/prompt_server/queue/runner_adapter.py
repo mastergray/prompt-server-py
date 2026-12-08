@@ -1,8 +1,8 @@
-"""Agent protocol and the adapter for Agent Proc's raw runner output."""
+"""Adapt Agent Proc CLI runners to Prompt Server output events."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -11,7 +11,7 @@ from agent_proc import (
     LLMRunnerOutputEvent, LLMRunnerRunConfig, LLMRunnerStreamEvent,
 )
 
-from ..config import RunnerSettings
+from ..server.config import RunnerSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +23,6 @@ class OutputEvent:
 
 
 OutputSink = Callable[[OutputEvent], None]
-ConsoleSink = Callable[[int, OutputEvent], Awaitable[None]]
 
 
 class Runner(Protocol):
@@ -34,31 +33,10 @@ class Runner(Protocol):
         ...
 
 
-class Agent(Protocol):
-    """Execute one attempt and return the final text that replaces its preview.
-
-    Agents emit incremental events on the running event loop. Since factories
-    run once, an agent that serves concurrent jobs must keep state local to
-    each call.
-    """
-
-    async def run(self, prompt: str, *, emit: OutputSink) -> str:
-        """Perform an agent's work for one job attempt."""
-        ...
-
-
-@dataclass(frozen=True, slots=True)
-class AgentContext:
-    """Startup dependencies shared with registered agent factories."""
-
-    runner: Runner
-
-
-AgentFactory = Callable[[AgentContext], Agent]
 RunnerFactory = Callable[[RunnerSettings, Mapping[str, str]], Runner]
 
 
-class AgentProcRunner:
+class PromptRunner:
     """Translate the pinned Agent Proc runner API to the server's output boundary."""
 
     def __init__(self, settings: RunnerSettings, environment: Mapping[str, str]) -> None:
@@ -87,8 +65,3 @@ class AgentProcRunner:
             prompt, LLMRunnerRunConfig(stream_output=True, stream_mode="raw", on_stream=on_stream),
         )
         return result.result
-
-
-def build_prompt_agent(context: AgentContext) -> Agent:
-    """Use the configured runner directly for unmodified text prompts."""
-    return context.runner

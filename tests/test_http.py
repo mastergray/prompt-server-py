@@ -12,8 +12,8 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from starlette.types import Message, Receive, Scope, Send
 
-from prompt_server.config import ServerSettings
-from prompt_server.store import Job, MemoryPromptStore, StoreUnavailable
+from prompt_server.server.config import ServerSettings
+from prompt_server.storage.store import Job, MemoryPromptStore, StoreUnavailable
 from tests.support import (
     AUTH, TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit,
     success, until_status, wait,

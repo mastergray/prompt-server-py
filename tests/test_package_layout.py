@@ -1,36 +1,42 @@
-"""The organized packages must preserve extension imports."""
+"""Enforce component packages while keeping the public server entry point."""
 
 from importlib import import_module
-from types import ModuleType
+from pathlib import Path
 
 import pytest
 
 import prompt_server
-from prompt_server import agents, api, server, sqlite_store, sse, store, worker
 
 
 @pytest.mark.parametrize(
-    ("legacy_path", "organized_path", "names"),
+    ("component", "modules"),
     [
-        (agents, "queue.agents", ("Agent", "AgentContext", "Runner", "RunnerFactory")),
-        (api, "api.routes", ("JobService", "JobsDependency", "PublicHTTPError", "serialize_job")),
-        (sqlite_store, "storage.sqlite", ("SQLitePromptStore",)),
-        (sse, "api.sse", ("JobEvents", "stream_prompt_events")),
-        (store, "storage.store", ("Job", "JobStatus", "PromptStore", "MemoryPromptStore", "StoreUnavailable")),
-        (worker, "queue.worker", ("Execution", "print_output")),
+        ("api", ("routes", "sse")),
+        ("jobs", ("service",)),
+        ("queue", ("agents", "agents.prompt", "dispatch", "runner_adapter")),
+        ("server", ("app", "cli", "config")),
+        ("storage", ("sqlite", "store")),
     ],
 )
-def test_legacy_imports_reexport_the_organized_implementation(
-    legacy_path: ModuleType, organized_path: str, names: tuple[str, ...],
-) -> None:
-    """Extensions should see the same objects through old and new paths."""
-    organized = import_module(f"prompt_server.{organized_path}")
-    for name in names:
-        assert getattr(legacy_path, name) is getattr(organized, name)
+def test_system_component_has_its_own_package(component: str, modules: tuple[str, ...]) -> None:
+    """Each component is importable even when it contains one implementation module."""
+    package = import_module(f"prompt_server.{component}")
+    assert hasattr(package, "__path__")
+    for module in modules:
+        import_module(f"prompt_server.{component}.{module}")
+
+
+def test_no_legacy_modules_remain_at_package_root() -> None:
+    """Keep the root for public exports rather than implementation or aliases."""
+    root = Path(prompt_server.__file__).parent
+    assert {path.name for path in root.glob("*.py")} == {"__init__.py"}
 
 
 def test_top_level_server_remains_the_entry_point() -> None:
-    """Keep the public class, factory, and types used by route and agent authors."""
+    """Keep the class and extension types available through the public interface."""
+    api = import_module("prompt_server.api")
+    agents = import_module("prompt_server.queue.agents")
+    server = import_module("prompt_server.server")
     assert prompt_server.PromptServer is server.PromptServer
     assert prompt_server.create_server is server.create_server
     assert prompt_server.AgentContext is agents.AgentContext

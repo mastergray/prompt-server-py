@@ -11,9 +11,9 @@ import sys
 import pytest
 from agent_proc import AgentProc
 
-from prompt_server.config import ServerSettings
-from prompt_server.sqlite_store import SQLitePromptStore
-from prompt_server.store import Job, JobFilters, JobStatus, MemoryPromptStore
+from prompt_server.server.config import ServerSettings
+from prompt_server.storage.sqlite import SQLitePromptStore
+from prompt_server.storage.store import Job, JobFilters, JobStatus, MemoryPromptStore
 from tests.rc2_crash_case import AFTER_COMMIT_EXIT, INTERRUPTED, OLDEST, UNSIGNALED
 from tests.support import (
     TOKEN_ENV, ControlledRunner, job_detail, local_client, make_server, submit, success, until_status, wait,

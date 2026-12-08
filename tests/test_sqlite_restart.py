@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from prompt_server.config import ConfigurationError, ServerSettings, load_settings
-from prompt_server.sqlite_store import SQLitePromptStore
-from prompt_server.store import Job, JobError, JobFilters, JobStatus
+from prompt_server import AgentContext
+from prompt_server.server.config import ConfigurationError, ServerSettings, load_settings
+from prompt_server.storage.sqlite import SQLitePromptStore
+from prompt_server.storage.store import Job, JobError, JobFilters, JobStatus
 from tests.support import (
     TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit, until_status, wait,
 )
@@ -130,7 +131,12 @@ async def test_agent_validation_preserves_pending_work_and_terminal_history(tmp_
         assert await store.get(pending.id) == pending
 
     restored = ControlledRunner()
-    server = make_server(attempted, settings=sqlite_settings(path)).agent("restore-me", lambda _: restored)
+
+    async def restore_agent(prompt: str, context: AgentContext) -> str:
+        """Restore the named handler while keeping its custom runner."""
+        return await restored.run(prompt, emit=context.emit)
+
+    server = make_server(attempted, settings=sqlite_settings(path)).agent("restore-me", restore_agent)
     async with local_client(server) as client:
         assert (await job_detail(client, finished.id))["response"] == "old answer"
         await until_status(client, pending.id, "DONE")

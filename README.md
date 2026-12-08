@@ -140,34 +140,24 @@ this script **instead of** the built-in CLI on the same port:
 
 ### Define the agent
 
-An agent executes one attempt. It receives text and an `emit` callback for raw
-runner output, then returns the final response. The factory runs once per
-startup and receives the server's configured runner through `AgentContext`.
+An agent is an async handler that executes one job attempt. It receives
+the original prompt and an `AgentContext` with the shared runner and an
+output callback for this attempt. Register the handler directly. The
+server doesn't invoke it at registration or startup.
 
 ```python
-from dataclasses import dataclass
-
-from prompt_server import Agent, AgentContext, OutputSink
+from prompt_server import AgentContext
 
 
-@dataclass(frozen=True, slots=True)
-class SummaryAgent:
-    context: AgentContext
-
-    async def run(self, prompt: str, *, emit: OutputSink) -> str:
-        task = f"Summarize the following text in three concise bullet points.\n\n{prompt}"
-        return await self.context.runner.run(task, emit=emit)
-
-
-def build_summary_agent(context: AgentContext) -> Agent:
-    return SummaryAgent(context)
+async def summarize(prompt: str, context: AgentContext) -> str:
+    task = f"Summarize the following text in three concise bullet points.\n\n{prompt}"
+    return await context.runner.run(task, emit=context.emit)
 ```
 
-Forwarding `emit` lets the server save and stream the runner output. The
-agent can transform the text it sends to the runner without changing the
-original prompt stored on the job. If concurrency is enabled, keep
-per-attempt state local to `run()` because the same agent instance can be
-called by multiple jobs at once.
+Forwarding `context.emit` lets the server save and stream the runner output.
+The handler can transform the prompt without changing the stored text.
+It can also return a response without calling the shared runner. If
+concurrency is enabled, keep per-attempt state local to the handler.
 
 ### Bind routes and select the agent
 
@@ -184,7 +174,7 @@ from pathlib import Path
 from prompt_server import (
     JobResponse, JobsDependency, PromptRequest, create_server, serialize_job,
 )
-from prompt_server.config import load_settings
+from prompt_server.server.config import load_settings
 
 
 async def submit_summary(body: PromptRequest, jobs: JobsDependency) -> JobResponse:
@@ -199,7 +189,7 @@ async def summary_info() -> JobResponse:
 settings = load_settings(Path("server.json"))
 server = (
     create_server(settings)
-    .agent("summary", build_summary_agent)
+    .agent("summary", summarize)
     .POST("/summaries", submit_summary, status_code=202)
     .GET("/summary-info", summary_info)
 )
@@ -226,20 +216,19 @@ Extension routes inherit the same bearer authentication and error handling.
 When using SQLite, keep an agent name registered while pending jobs still
 reference it. The server won't substitute a different agent.
 
-## Code map
+## System components
 
-- [server.py](src/prompt_server/server.py) exposes `PromptServer`. Bind agents and routes there,
-  then call `.build()` or `.launch()`. It owns startup and shutdown.
-- [storage/](src/prompt_server/storage) defines job state and atomic transitions for the memory
-  and SQLite stores.
-- [queue/](src/prompt_server/queue) adapts Agent Proc to claim and run stored jobs. It also contains
-  the agent interfaces and Claude/Codex runner adapters.
-- [api/](src/prompt_server/api) handles HTTP authentication, job routes, response models, and SSE.
-- [jobs.py](src/prompt_server/jobs.py) connects the API to storage and signals the queue when work
-  becomes available.
+| Package | What it owns |
+| --- | --- |
+| [`server/`](src/prompt_server/server) | `PromptServer`, startup configuration, and the CLI. It wires the other components together. Bind agents and routes here, then call `.build()` for an ASGI app or `.launch()` to start the server. |
+| [`jobs/`](src/prompt_server/jobs) | The job operations exposed to routes. It validates submissions and agent names, delegates state changes to storage, and signals runnable work after submit or retry. |
+| [`storage/`](src/prompt_server/storage) | Job records, atomic state transitions, and the FIFO backlog. Memory and SQLite implement the same `PromptStore` contract. |
+| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns the Agent Proc wake-up queue, job claims, and attempt cleanup. `PromptRunner` adapts Agent Proc's configured CLI runner. Each built-in handler lives in `queue/agents/`. Wake-ups carry no job payload. |
+| [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use the jobs service rather than calling the runner. |
 
-Extension code can keep using `from prompt_server import ...`. The original
-module import paths still work.
+The package root contains only public exports. Use
+`from prompt_server import PromptServer` to compose a server. If an extension
+imports from an older top-level module, see the [RC.2 import migration guide](docs/RELEASE-rc2.md#python-import-migration).
 
 ## Verification
 

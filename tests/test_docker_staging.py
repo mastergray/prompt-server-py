@@ -73,7 +73,7 @@ class Compose:
         code = (
             "import asyncio, sys; "
             "from pathlib import Path; "
-            "from prompt_server.sqlite_store import SQLitePromptStore\n"
+            "from prompt_server.storage.sqlite import SQLitePromptStore\n"
             "async def inspect():\n"
             "    async with SQLitePromptStore(Path(sys.argv[1])) as store:\n"
             "        job = await store.get(int(sys.argv[2]))\n"

@@ -11,8 +11,10 @@ from typing import Any, Literal
 
 from httpx import ASGITransport, AsyncClient, Response
 
-from prompt_server.config import RunnerSettings, ServerSettings
-from prompt_server.server import ConsoleSink, OutputEvent, OutputSink, PromptServer, StoreFactory, create_server
+from prompt_server.server.config import RunnerSettings, ServerSettings
+from prompt_server import OutputEvent, OutputSink, PromptServer, create_server
+from prompt_server.queue.dispatch import ConsoleSink
+from prompt_server.server.app import StoreFactory
 
 TOKEN_ENV = "PROMPT_SERVER_TEST_TOKEN"
 TOKEN = "local-test-token"

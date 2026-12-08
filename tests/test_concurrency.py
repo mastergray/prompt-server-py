@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from prompt_server.config import ConfigurationError, ServerSettings, load_settings
-from prompt_server.server import OutputEvent
-from prompt_server.store import JobError, JobStatus, MemoryPromptStore, StoreUnavailable
+from prompt_server.server.config import ConfigurationError, ServerSettings, load_settings
+from prompt_server import OutputEvent
+from prompt_server.storage.store import JobError, JobStatus, MemoryPromptStore, StoreUnavailable
 from tests.support import (
     TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit,
     success, until_status, wait,

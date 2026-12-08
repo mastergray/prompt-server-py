@@ -8,9 +8,9 @@ from pathlib import Path
 import sys
 from unittest.mock import patch
 
-from prompt_server.config import ServerSettings
-from prompt_server.sqlite_store import SQLitePromptStore
-from prompt_server.store import Job
+from prompt_server.server.config import ServerSettings
+from prompt_server.storage.sqlite import SQLitePromptStore
+from prompt_server.storage.store import Job
 from tests.support import TOKEN_ENV, ControlledRunner, make_server, wait
 
 AFTER_COMMIT_EXIT = 86
