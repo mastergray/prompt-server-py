@@ -14,7 +14,7 @@ import prompt_server
         ("api", ("routes", "sse")),
         ("jobs", ("service",)),
         ("queue", (
-            "prompt_queue", "queue_messages", "prompt_output", "runner", "runner.prompt_runner",
+            "prompt_queue", "prompt_queue_messages", "prompt_output", "runner", "runner.prompt_runner",
             "runner.mock_runner", "agents", "agents.prompt_agent",
         )),
         ("server", ("app", "cli", "config")),
@@ -51,3 +51,12 @@ def test_prompt_server_does_not_export_a_second_agent_context() -> None:
     agents = import_module("prompt_server.queue.agents")
     assert not hasattr(prompt_server, "AgentContext")
     assert not hasattr(agents, "AgentContext")
+
+
+def test_prompt_output_owns_the_public_output_types() -> None:
+    """The output contract belongs to the handoff, not the live runner adapter."""
+    output = import_module("prompt_server.queue.prompt_output")
+    assert prompt_server.PromptOutputEvent is output.PromptOutputEvent
+    assert prompt_server.PromptOutputEvent.__module__ == output.__name__
+    assert prompt_server.OutputSink is output.OutputSink
+    assert not hasattr(prompt_server, "OutputEvent")
