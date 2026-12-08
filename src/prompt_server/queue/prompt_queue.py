@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
 from agent_proc import AgentContext as DispatchContext
@@ -14,8 +14,8 @@ from agent_proc import AgentProc, AgentProcConfig, LLMRunner, LLMRunnerConfig, L
 from ..api.sse import Event, JobEvents, outcome_event, status_event
 from ..storage.store import Job, JobError, PromptStore, StoreUnavailable
 from .agents import Agent
-from .prompt_output import ConsoleSink, PromptOutput
-from .queue_messages import CheckForJobs
+from .prompt_output import ConsoleSink, PromptOutput, PromptOutputEvent
+from .prompt_queue_messages import CheckForJobs
 from .runner.prompt_runner import Runner
 
 logger = logging.getLogger(__name__)
@@ -162,8 +162,8 @@ class PromptQueue:
         # queue, while the attempt owns cancellation and waits for cleanup.
         output = PromptOutput(self._capacity)
         producer = asyncio.create_task(self._invoke_agent(job, agent, output))
-        consumer = asyncio.create_task(self._persist_output(job, output))
-        overflow = asyncio.create_task(output.overflow.wait())
+        consumer = asyncio.create_task(self._persist_output(job, output.read_next))
+        overflow = asyncio.create_task(output.wait_for_overflow())
         interrupt = asyncio.create_task(self._interrupt.wait())
         try:
             await asyncio.wait({consumer, overflow, interrupt}, return_when=asyncio.FIRST_COMPLETED)
@@ -171,7 +171,7 @@ class PromptQueue:
             # before the event-waiting task gets its next loop turn.
             interrupted = self._interrupt.is_set() and not producer.done()
             consumer_failed = consumer.done() and (consumer.cancelled() or consumer.exception() is not None)
-            if output.overflow.is_set() or interrupted or consumer_failed:
+            if output.overflowed or interrupted or consumer_failed:
                 output.close()
                 if not producer.done():
                     producer.cancel()
@@ -185,7 +185,7 @@ class PromptQueue:
             except Exception:
                 logger.error("The output consumer failed for job %d.", job.id)
                 return _Outcome(error=_RUNNER_FAILED)
-            if output.overflow.is_set():
+            if output.overflowed:
                 logger.error("The runner output buffer filled up for job %d.", job.id)
                 return _Outcome(error=_OUTPUT_OVERFLOW)
             if interrupted or isinstance(produced, asyncio.CancelledError):
@@ -208,27 +208,23 @@ class PromptQueue:
         finally:
             output.close()
 
-    async def _persist_output(self, job: Job, output: PromptOutput) -> None:
+    async def _persist_output(
+        self, job: Job, read_next: Callable[[], Awaitable[PromptOutputEvent | None]],
+    ) -> None:
         """Drain raw events, saving stdout before publishing or printing it."""
-        while True:
-            await output.ready.wait()
-            while not output.queue.empty():
-                event = output.queue.get_nowait()
-                if event.stream == "stdout":
-                    # Persist before SSE or console delivery. Stderr goes
-                    # only to the console and never enters the job preview.
-                    saved = await self._events.commit(
-                        lambda: self._store.append_response(job.id, job.enqueue_sequence, event.chunk),
-                        lambda written: Event(job.id, "output", {
-                            "id": job.id, "stream": event.stream, "chunk": event.chunk,
-                        }) if written else None,
-                    )
-                    if not saved:
-                        raise StoreUnavailable("The attempt could not save its output.")
-                await self._console(job.id, event)
-            if output.closed:
-                return
-            output.ready.clear()
+        while (event := await read_next()) is not None:
+            if event.stream == "stdout":
+                # Persist before SSE or console delivery. Stderr goes
+                # only to the console and never enters the job preview.
+                saved = await self._events.commit(
+                    lambda: self._store.append_response(job.id, job.enqueue_sequence, event.chunk),
+                    lambda written: Event(job.id, "output", {
+                        "id": job.id, "stream": event.stream, "chunk": event.chunk,
+                    }) if written else None,
+                )
+                if not saved:
+                    raise StoreUnavailable("The attempt could not save its output.")
+            await self._console(job.id, event)
 
     ##########################################
     # Terminal persistence and store retries #

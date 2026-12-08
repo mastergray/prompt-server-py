@@ -12,7 +12,7 @@ from typing import Any, Literal
 from httpx import ASGITransport, AsyncClient, Response
 
 from prompt_server.server.config import RunnerSettings, ServerSettings
-from prompt_server import OutputEvent, OutputSink, PromptServer, create_server
+from prompt_server import PromptOutputEvent, OutputSink, PromptServer, create_server
 from prompt_server.queue.prompt_output import ConsoleSink
 from prompt_server.server.app import StoreFactory
 
@@ -32,12 +32,12 @@ class Run:
     after_cancel: asyncio.Event = field(default_factory=asyncio.Event)
     finish_cleanup: asyncio.Event | None = None
     cancelled: bool = False
-    events: asyncio.Queue[tuple[OutputEvent, asyncio.Event] | None] = field(default_factory=asyncio.Queue)
+    events: asyncio.Queue[tuple[PromptOutputEvent, asyncio.Event] | None] = field(default_factory=asyncio.Queue)
 
     async def emit(self, stream: Literal["stdout", "stderr"], text: str) -> None:
         """Enqueue one output event and wait for the fake runner to see it."""
         emitted = asyncio.Event()
-        self.events.put_nowait((OutputEvent(stream, text), emitted))
+        self.events.put_nowait((PromptOutputEvent(stream, text), emitted))
         await wait(emitted)
 
     def release(self) -> None:

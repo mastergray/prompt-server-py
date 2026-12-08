@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Protocol
 
 from agent_proc import (
     ClaudeRunner, ClaudeRunnerConfig, CodexRunner, CodexRunnerConfig, LLMRunner,
@@ -12,17 +11,7 @@ from agent_proc import (
 )
 
 from ...server.config import RunnerSettings
-
-
-@dataclass(frozen=True, slots=True)
-class OutputEvent:
-    """A decoded chunk from one runner output pipe."""
-
-    stream: Literal["stdout", "stderr"]
-    chunk: str
-
-
-OutputSink = Callable[[OutputEvent], None]
+from ..prompt_output import OutputSink, PromptOutputEvent
 
 
 class Runner(Protocol):
@@ -59,7 +48,7 @@ class PromptRunner:
         # sees only decoded pipes and writes the authoritative result once.
         def on_stream(event: LLMRunnerStreamEvent) -> None:
             if isinstance(event, LLMRunnerOutputEvent):
-                emit(OutputEvent(event.stream, event.chunk))
+                emit(PromptOutputEvent(event.stream, event.chunk))
 
         result = await self._runner.run(
             prompt, LLMRunnerRunConfig(stream_output=True, stream_mode="raw", on_stream=on_stream),

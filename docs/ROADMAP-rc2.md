@@ -85,8 +85,9 @@ release, and recovery.
 
 ## 3B. PromptOutput Ownership and Read Interface
 
-**Status** — Planned. Commit the output ownership and read callback
-tests before implementation.
+**Status** — Complete. The output ownership and read callback tests
+landed in `421163c` before implementation. Local, Docker, live-runner,
+and downstream checks passed after the changes.
 
 Rename `OutputEvent` to `PromptOutputEvent` and move it and `OutputSink`
 into `prompt_output.py` alongside `PromptOutput`, the handoff for the
@@ -108,9 +109,8 @@ adapter, console, overflow, and SSE regression tests.
 
 ## 4. Qualify and release
 
-**Status** — Verification passed after Milestone 3A. Requalification,
-merge, version update, and release tag remain pending Milestone 3B and
-review.
+**Status** — Verification passed after Milestone 3B. Merge, version
+update, and release tag remain pending review.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
 Verify RAG DB with the direct handler binding and existing route API.

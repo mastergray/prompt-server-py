@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from ..runner.prompt_runner import OutputSink, Runner
+from ..prompt_output import OutputSink
+from ..runner.prompt_runner import Runner
 
 
 class Agent(Protocol):

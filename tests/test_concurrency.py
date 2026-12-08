@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from prompt_server.server.config import ConfigurationError, ServerSettings, load_settings
-from prompt_server import OutputEvent
+from prompt_server import PromptOutputEvent
 from prompt_server.storage.store import JobError, JobStatus, MemoryPromptStore, StoreUnavailable
 from tests.support import (
     TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit,
@@ -114,7 +114,7 @@ async def test_one_job_draining_output_holds_its_slot_but_leaves_other_slots_ava
     first, second, third, fourth = [runner.script(name) for name in ("first", "second", "third", "fourth")]
     console_blocked, unblock_console = asyncio.Event(), asyncio.Event()
 
-    async def console(job_id: int, event: OutputEvent) -> None:
+    async def console(job_id: int, event: PromptOutputEvent) -> None:
         if event.chunk == "hold only this output":
             console_blocked.set()
             await wait(unblock_console)

@@ -2,7 +2,7 @@
 
 import asyncio
 
-from .prompt_runner import OutputEvent, OutputSink
+from ..prompt_output import OutputSink, PromptOutputEvent
 
 
 class MockRunner:
@@ -11,7 +11,7 @@ class MockRunner:
     async def run(self, prompt: str, *, emit: OutputSink) -> str:
         """Stream a mock label and the original prompt, then return both."""
         prefix = "Mock response:\n"
-        emit(OutputEvent("stdout", prefix))
+        emit(PromptOutputEvent("stdout", prefix))
         await asyncio.sleep(0)
-        emit(OutputEvent("stdout", prompt))
+        emit(PromptOutputEvent("stdout", prompt))
         return prefix + prompt

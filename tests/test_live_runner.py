@@ -21,7 +21,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from prompt_server.server.config import RunnerSettings, ServerSettings
-from prompt_server import OutputEvent, create_server
+from prompt_server import PromptOutputEvent, create_server
 from prompt_server.storage.store import JobStatus, MemoryPromptStore
 from prompt_server.queue.prompt_output import print_output
 from tests.support import AUTH, TOKEN_ENV, job_detail, local_client, submit
@@ -94,9 +94,9 @@ async def test_live_stdout_final_result_and_cleanup(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], provider: str,
 ) -> None:
     settings, pid_file, _ = tracked_cli(tmp_path, provider)
-    console: list[tuple[int, OutputEvent]] = []
+    console: list[tuple[int, PromptOutputEvent]] = []
 
-    async def capture_output(job_id: int, event: OutputEvent) -> None:
+    async def capture_output(job_id: int, event: PromptOutputEvent) -> None:
         await print_output(job_id, event)
         console.append((job_id, event))
 

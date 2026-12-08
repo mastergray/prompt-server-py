@@ -9,7 +9,7 @@ import pytest
 from httpx import AsyncClient
 
 from prompt_server.server.config import ServerSettings
-from prompt_server import OutputEvent
+from prompt_server import PromptOutputEvent
 from prompt_server.storage.store import JobError, MemoryPromptStore, StoreUnavailable
 from tests.support import (
     TOKEN_ENV, ControlledRunner, job_detail, local_client, make_server, submit, success,
@@ -22,10 +22,10 @@ pytestmark = pytest.mark.asyncio
 async def test_stdout_is_readable_before_console_and_final_result_replaces_preview() -> None:
     runner = ControlledRunner()
     run = runner.script("prompt", result="authoritative")
-    observed: asyncio.Queue[tuple[OutputEvent, str]] = asyncio.Queue()
+    observed: asyncio.Queue[tuple[PromptOutputEvent, str]] = asyncio.Queue()
     client: AsyncClient
 
-    async def console(job_id: int, event: OutputEvent) -> None:
+    async def console(job_id: int, event: PromptOutputEvent) -> None:
         detail = await job_detail(client, job_id)
         observed.put_nowait((event, detail["response"]))
 
@@ -81,7 +81,7 @@ async def test_fifo_slot_is_held_until_output_and_final_write_settle() -> None:
                 await wait(allow_finish)
             return await super().finish(job_id, attempt, response=response, error=error)
 
-    async def console(job_id: int, event: OutputEvent) -> None:
+    async def console(job_id: int, event: PromptOutputEvent) -> None:
         in_console.set()
         await wait(allow_console)
 
@@ -131,7 +131,7 @@ async def test_output_write_failure_stops_runner_and_does_not_print_failed_chunk
                 raise StoreUnavailable("private output failure")
             return await super().append_response(job_id, attempt, chunk)
 
-    async def console(job_id: int, event: OutputEvent) -> None:
+    async def console(job_id: int, event: PromptOutputEvent) -> None:
         printed.append(event.chunk)
         first_print.set()
 
@@ -196,7 +196,7 @@ async def test_output_handoff_overflow_fails_instead_of_dropping_text_silently()
     run = runner.script("overflow")
     console_blocked, unblock = asyncio.Event(), asyncio.Event()
 
-    async def console(job_id: int, event: OutputEvent) -> None:
+    async def console(job_id: int, event: PromptOutputEvent) -> None:
         console_blocked.set()
         await wait(unblock)
 
@@ -207,7 +207,7 @@ async def test_output_handoff_overflow_fails_instead_of_dropping_text_silently()
             await run.emit("stdout", "saved")
             await wait(console_blocked)
             for text in ("queued", "over capacity", "not acknowledged"):
-                run.events.put_nowait((OutputEvent("stdout", text), asyncio.Event()))
+                run.events.put_nowait((PromptOutputEvent("stdout", text), asyncio.Event()))
             await wait(run.after_cancel)
         finally:
             unblock.set()
@@ -224,7 +224,7 @@ async def test_shutdown_cancels_and_cleans_up_after_grace(grace_ms: int) -> None
     backing = MemoryPromptStore()
     settings = ServerSettings(bearer_token_env=TOKEN_ENV, shutdown_grace_ms=grace_ms)
 
-    async def console(job_id: int, event: OutputEvent) -> None:
+    async def console(job_id: int, event: PromptOutputEvent) -> None:
         output_saved.set()
 
     async with local_client(

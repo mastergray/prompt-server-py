@@ -102,6 +102,12 @@ terminal write settles. The default is one slot. Raising
 `max_concurrent_jobs` allows jobs to finish out of order without changing
 FIFO claim order.
 
+For live output, the runner emits a `PromptOutputEvent` for each text
+chunk, labeled `stdout` or `stderr`. The handler gets only the
+`emit` callback. `PromptQueue` owns the per-attempt buffer and gives its
+single drain loop a `read_next()` callback. SSE receives committed
+updates, not the buffer itself.
+
 ## Configuration reference
 
 Configuration is read once at startup. Restart the server to apply changes.
@@ -246,7 +252,7 @@ reference it. The server won't substitute a different agent.
 | [`server/`](src/prompt_server/server) | `PromptServer`, startup configuration, and the CLI. It wires the other components together. Bind agents and routes here, then call `.build()` for an ASGI app or `.launch()` to start the server. |
 | [`jobs/`](src/prompt_server/jobs) | The job operations exposed to routes. It validates submissions, checks names against the queue's handler registry, and requests a job check after a submit or retry commits. |
 | [`storage/`](src/prompt_server/storage) | Job records, atomic state transitions, and the FIFO backlog. Memory and SQLite implement the same `PromptStore` contract. |
-| [`queue/`](src/prompt_server/queue) | `PromptQueue` sends typed `CheckForJobs` messages and owns the job lifecycle. `PromptOutput` buffers live chunks for one attempt. `queue/runner/` houses the live adapter and mock, and `queue/agents/prompt_agent.py` defines the built-in handler. |
+| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns the job lifecycle, and `prompt_queue_messages.py` defines `CheckForJobs`. `prompt_output.py` owns the live output types and per-attempt buffer. `queue/runner/` houses the live adapter and mock, and `queue/agents/prompt_agent.py` defines the built-in handler. |
 | [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use the jobs service rather than calling the runner. |
 
 The package root contains only public exports. Use

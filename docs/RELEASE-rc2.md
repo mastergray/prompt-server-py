@@ -25,6 +25,9 @@ dispatches each claimed prompt directly to its registered handler.
 - Set `runner.provider` to `mock` to exercise the same prompt route, saved
   output, and SSE without a provider CLI or credentials. Claude Sonnet
   remains the default, and Codex remains opt-in.
+- `PromptOutput` owns the streamed output types and gives the queue's
+  drain loop a `read_next()` callback. The queue still owns persistence,
+  and SSE delivery is unchanged.
 
 ## Upgrading from RC.1
 
@@ -52,6 +55,8 @@ corresponding package path.
 | `prompt_server.sse` | `prompt_server.api.sse` |
 | `prompt_server.store` | `prompt_server.storage.store` |
 | `prompt_server.worker` or `prompt_server.queue.dispatch` for `PromptQueue` | `prompt_server.queue.prompt_queue` |
+| `prompt_server.OutputEvent` | `prompt_server.PromptOutputEvent` |
+| `prompt_server.queue.queue_messages` | `prompt_server.queue.prompt_queue_messages` |
 
 The installed CLI command is still `prompt-server`. Apps such as
 `rag-db-py` need to update old imports and replace startup factories,
@@ -70,12 +75,13 @@ server.agent("custom", handle)
 
 ## Qualification
 
-- Prompt Server passed 174 local tests and both Docker restart checks.
+- Prompt Server passed 178 local tests and both Docker restart checks.
 - Authenticated Claude Sonnet and Codex CLIs each passed five live tests
   covering saved output, final results, SSE, overlapping jobs, and cleanup.
 - All 210 offline tests passed in a temporary copy of `rag-db-py` at
-  `3c2fe25` after updating its imports and migrating the handlers to
-  keyword-only `runner` and `emit` against this branch's Prompt Server
-  source. The tracked RAG DB repository and its dependency pin were
+  `3c2fe25` after updating its imports, including `PromptOutputEvent`,
+  and migrating the handlers to keyword-only `runner` and `emit`
+  against this branch's Prompt Server source. The tracked RAG DB
+  repository and its dependency pin were
   unchanged. The downstream PostgreSQL, browser, and live-host suites
   were not part of this check.
