@@ -11,7 +11,7 @@ from agent_proc import (
     LLMRunnerOutputEvent, LLMRunnerRunConfig, LLMRunnerStreamEvent,
 )
 
-from ..server.config import RunnerSettings
+from ...server.config import RunnerSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,10 +26,10 @@ OutputSink = Callable[[OutputEvent], None]
 
 
 class Runner(Protocol):
-    """Raw model runner boundary used by agents."""
+    """Runner interface shared by live and mock implementations."""
 
     async def run(self, prompt: str, *, emit: OutputSink) -> str:
-        """Call the configured model and emit raw output before returning its final text."""
+        """Run the given text, optionally emit output, and return the final response."""
         ...
 
 

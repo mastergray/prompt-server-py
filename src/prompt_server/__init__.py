@@ -3,10 +3,10 @@
 from .server import PromptServer, create_server
 from .server.config import RunnerSettings, ServerSettings
 from .api import JobResponse, JobsDependency, PromptRequest, serialize_job
-from .queue.agents import Agent, AgentContext
-from .queue.runner_adapter import OutputEvent, OutputSink
+from .queue.agents import Agent
+from .queue.runner.prompt_runner import OutputEvent, OutputSink, Runner
 
 __all__ = [
-    "Agent", "AgentContext", "JobResponse", "JobsDependency", "OutputEvent", "OutputSink",
-    "PromptRequest", "PromptServer", "RunnerSettings", "ServerSettings", "create_server", "serialize_job",
+    "Agent", "JobResponse", "JobsDependency", "OutputEvent", "OutputSink", "PromptRequest",
+    "PromptServer", "Runner", "RunnerSettings", "ServerSettings", "create_server", "serialize_job",
 ]

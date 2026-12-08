@@ -2,8 +2,10 @@
 
 Prompt Server is a local HTTP job queue for AI services. Submit a job, watch
 its output over Server-Sent Events (SSE), and retrieve its final result.
-The built-in prompt agent uses Claude (Sonnet by default) or Codex through Agent Proc.
-Custom routes and agents share the same queue, authentication, and job API.
+The built-in prompt agent uses Claude (Sonnet by default) or Codex through
+Agent Proc. Choose the mock profile to try the same API locally without a
+model provider. Custom routes and agents share the same queue,
+authentication, and job API.
 
 See the [server spec](docs/spec.md) for the public contract and the
 [RC.2 spec](docs/spec-rc2.md) for the execution changes. The
@@ -27,8 +29,21 @@ the example can omit the runner settings.
 }
 ```
 
-Make sure the selected CLI is installed and authenticated. Its credentials
-are separate from the server token. Set the token and start the server:
+To try the server without a provider CLI or credentials, use this
+`server.json` instead:
+
+```json
+{
+  "bearer_token_env": "PROMPT_SERVER_TOKEN",
+  "runner": {"provider": "mock"}
+}
+```
+
+The mock streams and saves a deterministic echo prefixed with
+`Mock response:`. It still uses the standard job API and bearer token.
+For Claude or Codex, install and authenticate the selected CLI. Its
+credentials are separate from the server token. Set the token and start
+the server:
 
 ```sh
 export PROMPT_SERVER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
@@ -103,13 +118,16 @@ The JSON names below are nested where shown, and unknown fields are rejected.
 | `max_prompt_bytes` | `65536` (64 KiB) | Positive integer. Limits the submitted prompt's UTF-8 bytes. |
 | `store.backend` | `memory` | `memory` or `sqlite`. Memory loses jobs on restart. |
 | `store.path` | Required for `sqlite` | SQLite database file. Omit it when using memory. |
-| `runner.provider` | `claude` | `claude` or `codex`. One runner profile is shared across registered agents. |
+| `runner.provider` | `claude` | `claude`, `codex`, or `mock`. One runner profile is shared across registered agents. |
 | `runner.model` | `sonnet` for Claude | Optional model override. Omit for Codex to use its CLI-configured model. |
-| `runner.command` | Provider name | Executable name on the runner's `PATH` or an explicit path. |
+| `runner.command` | Provider name for live CLIs | Executable name on the runner's `PATH` or an explicit path. The mock does not start a command. |
 | `runner.cwd` | Process working directory | Working directory for the runner. Use a Git workspace accepted by your Codex CLI when running Codex. |
 | `runner.environment` | Inherit | A nonempty object of string values replaces the child environment. An omitted or empty object inherits it. In either case the server-token variable is removed. |
-| `runner.timeout_ms` | `600000` (10 minutes) | Positive integer. Deadline for a runner invocation. |
+| `runner.timeout_ms` | `600000` (10 minutes) | Positive integer. Deadline for a CLI runner invocation. |
 | `runner.max_buffer_bytes` | `1048576` (1 MiB) | Positive integer. Capture limit per stdout or stderr pipe, not a cap on all stored jobs. |
+
+Model, command, working directory, child environment, deadline, and pipe
+capture settings apply to live CLI runners, not the mock.
 
 Relative `store.path` and `runner.cwd` values are resolved against the JSON
 file's directory. For example, this config runs up to two jobs through
@@ -145,20 +163,21 @@ this script **instead of** the built-in CLI on the same port:
 ### Define the agent
 
 An agent is an async handler that executes one job attempt. It receives
-the original prompt and an `AgentContext` with the shared runner and an
-output callback for this attempt. Register the handler directly. The
-server doesn't invoke it at registration or startup.
+the original prompt and two keyword-only arguments, `runner` and `emit`.
+The runner is shared across jobs. The output callback belongs to this
+attempt. Register the handler directly. The server doesn't invoke it at
+registration or startup.
 
 ```python
-from prompt_server import AgentContext
+from prompt_server import OutputSink, Runner
 
 
-async def summarize(prompt: str, context: AgentContext) -> str:
+async def summarize(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
     task = f"Summarize the following text in three concise bullet points.\n\n{prompt}"
-    return await context.runner.run(task, emit=context.emit)
+    return await runner.run(task, emit=emit)
 ```
 
-Forwarding `context.emit` lets the server save and stream the runner output.
+Forwarding `emit` lets the server save and stream the runner output.
 The handler can transform the prompt without changing the stored text.
 It can also return a response without calling the shared runner. If
 concurrency is enabled, keep per-attempt state local to the handler.
@@ -227,7 +246,7 @@ reference it. The server won't substitute a different agent.
 | [`server/`](src/prompt_server/server) | `PromptServer`, startup configuration, and the CLI. It wires the other components together. Bind agents and routes here, then call `.build()` for an ASGI app or `.launch()` to start the server. |
 | [`jobs/`](src/prompt_server/jobs) | The job operations exposed to routes. It validates submissions, checks names against the queue's handler registry, and requests a job check after a submit or retry commits. |
 | [`storage/`](src/prompt_server/storage) | Job records, atomic state transitions, and the FIFO backlog. Memory and SQLite implement the same `PromptStore` contract. |
-| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns the Agent Proc wake-up queue, job claims, and attempt cleanup. `PromptRunner` adapts Agent Proc's configured CLI runner. Each built-in handler lives in `queue/agents/`. Wake-ups carry no job payload. |
+| [`queue/`](src/prompt_server/queue) | `PromptQueue` sends typed `CheckForJobs` messages and owns the job lifecycle. `PromptOutput` buffers live chunks for one attempt. `queue/runner/` houses the live adapter and mock, and `queue/agents/prompt_agent.py` defines the built-in handler. |
 | [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use the jobs service rather than calling the runner. |
 
 The package root contains only public exports. Use

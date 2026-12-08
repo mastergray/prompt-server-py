@@ -16,7 +16,7 @@ class ConfigurationError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class RunnerSettings:
-    """Startup options for the one CLI profile shared by registered agents."""
+    """Startup options for the one runner profile shared by registered agents."""
 
     provider: str = "claude"
     model: str | None = None
@@ -30,7 +30,7 @@ class RunnerSettings:
         """Fill in provider defaults without overriding explicit command or model settings."""
         # Apply the same provider defaults to JSON and programmatic settings.
         # Leaving the Codex model unset lets the Codex CLI resolve it.
-        if self.command is None:
+        if self.command is None and self.provider != "mock":
             object.__setattr__(self, "command", self.provider)
         if self.model is None and self.provider == "claude":
             object.__setattr__(self, "model", "sonnet")
@@ -115,11 +115,12 @@ def validate_settings(settings: ServerSettings) -> None:
             raise ConfigurationError("store.path applies only to the SQLite backend.")
     else:
         raise ConfigurationError("store.backend must be memory or sqlite.")
-    if settings.runner.provider not in {"claude", "codex"}:
-        raise ConfigurationError("runner.provider must be claude or codex.")
+    if settings.runner.provider not in {"claude", "codex", "mock"}:
+        raise ConfigurationError("runner.provider must be claude, codex, or mock.")
     if settings.runner.model is not None:
         _text(settings.runner.model, "runner.model")
-    _text(settings.runner.command, "runner.command")
+    if settings.runner.provider != "mock" or settings.runner.command is not None:
+        _text(settings.runner.command, "runner.command")
     _integer(settings.runner.timeout_ms, "runner.timeout_ms", 1)
     _integer(settings.runner.max_buffer_bytes, "runner.max_buffer_bytes", 1)
     _validate_environment(settings.runner.environment)

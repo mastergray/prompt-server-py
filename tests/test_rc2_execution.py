@@ -9,7 +9,7 @@ import pytest
 from agent_proc import AgentContext, AgentFunction, AgentProc
 from hive_queue import HIVE_QUEUE_CALLER
 
-from prompt_server.queue.dispatch import CheckForJobs
+from prompt_server.queue.queue_messages import CheckForJobs
 from prompt_server.storage.store import Job, MemoryPromptStore
 from tests.support import ControlledRunner, job_detail, local_client, make_server, submit, success, until_status, wait
 

@@ -58,8 +58,9 @@ runner to execute again.
 
 ## 3. PromptQueue Refactoring
 
-**Status** — Planned. Commit the acceptance tests before changing runtime
-code.
+**Status** — Complete. Acceptance tests landed in `8263fcf` before the
+implementation. The mock profile, direct handler arguments, and new queue
+layout passed verification.
 
 **Acceptance tests.** Update the layout and composition tests to cover the
 new queue module paths and handler signature. Verify that handlers are
@@ -84,9 +85,8 @@ release, and recovery.
 
 ## 4. Qualify and release
 
-**Status** — Requalification pending PromptQueue Refactoring. The prior
-`rc.2` revision passed qualification. Merge, version update, and release
-tag remain pending review.
+**Status** — Verification passed after PromptQueue Refactoring. Merge,
+version update, and release tag remain pending review.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
 Verify RAG DB with the direct handler binding and existing route API.

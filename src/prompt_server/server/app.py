@@ -23,9 +23,11 @@ from ..api.routes import (
 from ..api.sse import JobEvents, stream_prompt_events
 from ..jobs.service import Jobs
 from ..queue.agents import Agent
-from ..queue.agents.prompt import prompt_agent
-from ..queue.dispatch import ConsoleSink, PromptQueue, print_output
-from ..queue.runner_adapter import PromptRunner, RunnerFactory
+from ..queue.agents.prompt_agent import prompt_agent
+from ..queue.prompt_output import ConsoleSink, print_output
+from ..queue.prompt_queue import PromptQueue
+from ..queue.runner.mock_runner import MockRunner
+from ..queue.runner.prompt_runner import PromptRunner, Runner, RunnerFactory
 from ..storage.sqlite import SQLitePromptStore
 from ..storage.store import MemoryPromptStore, PromptStore
 from .config import ConfigurationError, ServerSettings, child_environment, read_token, validate_settings
@@ -63,7 +65,7 @@ class PromptServer:
         ):
             raise ConfigurationError("The output buffer capacity must be positive.")
         self._settings = settings
-        self._runner_factory = runner_factory or PromptRunner
+        self._runner_factory = runner_factory
         self._store_factory = store_factory
         self._console_sink = console_sink or print_output
         self._output_buffer_capacity = output_buffer_capacity
@@ -81,7 +83,7 @@ class PromptServer:
         if name in self._agents:
             raise ConfigurationError(f"Agent {name!r} is already registered.")
         if not (iscoroutinefunction(handler) or iscoroutinefunction(getattr(handler, "__call__", None))):
-            raise ConfigurationError("An agent must be an async handler accepting a prompt and an AgentContext.")
+            raise ConfigurationError("An agent must be an async handler accepting prompt, runner, and emit.")
         self._agents[name] = handler
         return self
 
@@ -127,7 +129,7 @@ class PromptServer:
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             token = read_token(settings)
-            runner = self._runner_factory(settings.runner, child_environment(settings))
+            runner = self._build_runner(settings)
             async with AsyncExitStack() as resources:
                 store = await self._open_store(resources)
                 events = JobEvents(store)
@@ -178,6 +180,14 @@ class PromptServer:
     ##################
     # Internal setup #
     ##################
+
+    def _build_runner(self, settings: ServerSettings) -> Runner:
+        """Create the injected runner or the requested live or mock profile."""
+        if self._runner_factory is not None:
+            return self._runner_factory(settings.runner, child_environment(settings))
+        if settings.runner.provider == "mock":
+            return MockRunner()
+        return PromptRunner(settings.runner, child_environment(settings))
 
     async def _open_store(self, resources: AsyncExitStack) -> PromptStore:
         """Open the selected store and recover abandoned durable attempts."""

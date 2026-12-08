@@ -19,9 +19,12 @@ dispatches each claimed prompt directly to its registered handler.
   `api/`. `PromptServer` remains the entry point for binding routes and
   agents. Root-level compatibility modules have been removed.
 - `PromptServer.agent(name, handler)` now binds an async handler directly.
-  `PromptQueue` supplies the shared runner and a fresh output context when
-  a job runs. The built-in agent uses `PromptRunner` to call the configured
-  Claude or Codex runner from Agent Proc.
+  `PromptQueue` passes the shared runner and a per-attempt output callback
+  as keyword arguments. Prompt Server no longer exports `AgentContext`.
+  The Agent Proc worker still uses its own context.
+- Set `runner.provider` to `mock` to exercise the same prompt route, saved
+  output, and SSE without a provider CLI or credentials. Claude Sonnet
+  remains the default, and Codex remains opt-in.
 
 ## Upgrading from RC.1
 
@@ -40,7 +43,7 @@ corresponding package path.
 | Old import path | RC.2 import path |
 | --- | --- |
 | `prompt_server.agents` for agent types | `prompt_server` or `prompt_server.queue.agents` |
-| `prompt_server.agents` for runner types | `prompt_server.queue.runner_adapter` |
+| `prompt_server.agents` or `prompt_server.queue.runner_adapter` for runner types | `prompt_server.queue.runner.prompt_runner` |
 | `prompt_server.cli` | `prompt_server.server.cli` |
 | `prompt_server.config` | `prompt_server.server.config` |
 | `prompt_server.jobs` for `Jobs` | `prompt_server.jobs.service` |
@@ -48,27 +51,31 @@ corresponding package path.
 | `prompt_server.sqlite_store` | `prompt_server.storage.sqlite` |
 | `prompt_server.sse` | `prompt_server.api.sse` |
 | `prompt_server.store` | `prompt_server.storage.store` |
-| `prompt_server.worker` | `prompt_server.queue.dispatch` |
+| `prompt_server.worker` or `prompt_server.queue.dispatch` for `PromptQueue` | `prompt_server.queue.prompt_queue` |
 
 The installed CLI command is still `prompt-server`. Apps such as
-`rag-db-py` need to update old imports and replace startup factories
-when they adopt RC.2. Existing job-handler objects can be wrapped in an
-async function:
+`rag-db-py` need to update old imports and replace startup factories,
+or handlers that used the earlier RC.2 `AgentContext`. Existing handler
+objects can be wrapped in an async function:
 
 ```python
-async def handle(prompt: str, context: AgentContext) -> str:
-    return await existing_agent.run(prompt, emit=context.emit)
+from prompt_server import OutputSink, Runner
+
+
+async def handle(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
+    return await existing_agent.run(prompt, emit=emit)
 
 server.agent("custom", handle)
 ```
 
 ## Qualification
 
-- Prompt Server passed 170 local tests and both Docker restart checks.
+- Prompt Server passed 174 local tests and both Docker restart checks.
 - Authenticated Claude Sonnet and Codex CLIs each passed five live tests
   covering saved output, final results, SSE, overlapping jobs, and cleanup.
 - All 210 offline tests passed in a temporary copy of `rag-db-py` at
-  `3c2fe25` after updating its imports and registering async handlers
-  against this branch's Prompt Server source. The tracked RAG DB repository and its
-  dependency pin were unchanged. The downstream PostgreSQL, browser, and
-  live-host suites were not part of this check.
+  `3c2fe25` after updating its imports and migrating the handlers to
+  keyword-only `runner` and `emit` against this branch's Prompt Server
+  source. The tracked RAG DB repository and its dependency pin were
+  unchanged. The downstream PostgreSQL, browser, and live-host suites
+  were not part of this check.

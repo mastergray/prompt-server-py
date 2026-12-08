@@ -6,17 +6,17 @@ from argparse import ArgumentParser
 from pathlib import Path
 
 from prompt_server import (
-    AgentContext, JobResponse, JobsDependency, PromptRequest,
-    PromptServer, ServerSettings, create_server, serialize_job,
+    JobResponse, JobsDependency, OutputSink, PromptRequest,
+    PromptServer, Runner, ServerSettings, create_server, serialize_job,
 )
-from prompt_server.queue.runner_adapter import RunnerFactory
+from prompt_server.queue.runner.prompt_runner import RunnerFactory
 from prompt_server.server.config import load_settings
 
 
-async def summarize(prompt: str, context: AgentContext) -> str:
+async def summarize(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
     """Request a three-point summary while forwarding raw runner output."""
     task = f"Summarize the following text in three concise bullet points.\n\n{prompt}"
-    return await context.runner.run(task, emit=context.emit)
+    return await runner.run(task, emit=emit)
 
 
 async def submit_summary(body: PromptRequest, jobs: JobsDependency) -> JobResponse:
