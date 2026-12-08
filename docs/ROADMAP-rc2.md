@@ -40,7 +40,10 @@ unchanged.
 
 ## 2. Verify recovery and shutdown
 
-**Status** — Not started.
+**Status** — Complete. Acceptance tests landed in `604f78d`. The SQLite
+subprocess test verified an abrupt exit after commit but before notification,
+and the Docker staging tests passed both graceful and abrupt container
+replacement. The local regression suite passed without runtime changes.
 
 Add and commit missing recovery and shutdown tests, then run the SQLite
 and Docker acceptance scenarios, including an abrupt stop after a job is
