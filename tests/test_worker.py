@@ -239,7 +239,7 @@ async def test_shutdown_cancels_and_cleans_up_after_grace(grace_ms: int) -> None
     failed = await backing.get(job["id"])
     queued = await backing.get(pending["id"])
     assert failed is not None and failed.status == "ERROR" and failed.response == "preserved"
-    assert failed.error is not None and failed.error.code == "PROMPT_INTERRUPTED"
+    assert failed.error == JobError("PROMPT_INTERRUPTED", "The job was interrupted.")
     assert queued is not None and queued.status == "PENDING"
     assert runner.calls == ["in-flight"]
 

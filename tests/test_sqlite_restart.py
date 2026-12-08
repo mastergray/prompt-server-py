@@ -99,7 +99,7 @@ async def test_startup_recovers_processing_before_dispatch_and_never_retries_it(
         await wait(gate.before)
         recovered = await job_detail(client, lost.id)
         assert recovered["status"] == "ERROR"
-        assert recovered["error"]["code"] == "PROMPT_INTERRUPTED"
+        assert recovered["error"] == {"code": "PROMPT_INTERRUPTED", "message": "The job was interrupted."}
         assert recovered["response"] == "partial output"
         assert recovered["started_at"] and recovered["finished_at"]
         assert (await job_detail(client, done.id))["response"] == "durable result"
