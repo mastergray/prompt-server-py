@@ -10,24 +10,25 @@ HTTP persists job changes directly, and Hive Queue carries work-available
 signals rather than a second copy of pending jobs. Neither Hive Queue nor
 Agent Proc needs an upstream change.
 
-## 1. Lock down the contract
+For each milestone, commit any new acceptance tests before making runtime
+changes. Keep implementation in a separate commit after those tests and
+the relevant regression tests pass. Reuse existing coverage where it
+already verifies the milestone's behavior.
 
-**Status** — Complete. The acceptance tests were committed in `6ce2541`
-before runtime changes.
+## 1. Replace the dispatcher
 
-Commit the acceptance tests before changing runtime code. Keep the shared
-store contract for memory and SQLite. Use a gated fake runner to verify
+**Status** — Complete. Acceptance tests landed in `6ce2541`, followed by
+the verified implementation in `6842d5f`.
+
+**Acceptance tests.** Keep the shared store contract for memory and SQLite.
+Use a gated fake runner to verify
 FIFO claims, idle wake-up, a submit racing an empty check or slot release,
 cancellation of a pending job while a runner is busy, and same-ID manual
 retry at the tail. Cover duplicate wake-ups and verify that HTTP acceptance
 does not wait for execution.
 
-## 2. Replace the dispatcher
-
-**Status** — Implemented and verified with the local regression suite.
-
-Wire the existing HTTP routes to persist changes and signal work. Register
-an Agent Proc execution actor that receives the signal, calls
+**Implementation.** Wire the existing HTTP routes to persist changes and
+signal work. Register an Agent Proc execution actor that receives the signal, calls
 `PromptStore.claim_next()`, and runs the assigned agent. Use one execution
 slot by default and preserve the existing opt-in concurrency setting.
 
@@ -37,12 +38,13 @@ runner cleanup, and the terminal write. An ordinary runner failure affects
 only that job. Keep public route, agent registration, and SSE behavior
 unchanged.
 
-## 3. Verify recovery and shutdown
+## 2. Verify recovery and shutdown
 
 **Status** — Not started.
 
-Run the SQLite and Docker acceptance scenarios, including an abrupt stop
-after a job is saved but before its wake-up. Pending jobs must still run in
+Add and commit missing recovery and shutdown tests, then run the SQLite
+and Docker acceptance scenarios, including an abrupt stop after a job is
+saved but before its wake-up. Pending jobs must still run in
 store order after startup, without copying them into Hive Queue.
 Interrupted attempts become `ERROR` and require manual retry.
 
@@ -51,14 +53,18 @@ period expires. No new attempts start after halt. Active runners are
 reaped, and a terminal-write failure blocks new starts without causing the
 runner to execute again.
 
-## 4. Qualify and release
+## 3. Qualify and release
 
 **Status** — Not started.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
 Verify the RAG DB integration still works through the existing custom-agent
 and route APIs. Update the README and release notes with the verified
-behavior, then tag the accepted commit `v0.1.0-rc.2` and push.
+behavior.
+
+Push `rc.2` as a separate branch before merging into `main`. Once the
+candidate is accepted, merge it, update the release version on `main`,
+and tag the resulting commit `v0.1.0-rc.2`. Then push `main` and the tag.
 
 ## Future Considerations
 
