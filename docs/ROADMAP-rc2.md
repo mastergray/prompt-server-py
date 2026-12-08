@@ -56,10 +56,37 @@ period expires. No new attempts start after halt. Active runners are
 reaped, and a terminal-write failure blocks new starts without causing the
 runner to execute again.
 
-## 3. Qualify and release
+## 3. PromptQueue Refactoring
 
-**Status** — Qualified on `rc.2`. Merge, version update, and release tag
-remain pending review.
+**Status** — Planned. Commit the acceptance tests before changing runtime
+code.
+
+**Acceptance tests.** Update the layout and composition tests to cover the
+new queue module paths and handler signature. Verify that handlers are
+called with the stored prompt and shared runner, receive a distinct
+`emit` callback for each attempt, and can return a final answer without
+emitting any chunks. Cover the `mock` JSON profile through `POST /prompt`
+and SSE, with predictable saved chunks and a deterministic final result
+without a provider CLI or credentials. Keep the Claude Sonnet and Codex
+configuration tests.
+
+**Implementation.** Organize the queue around `PromptQueue`,
+`CheckForJobs`, `PromptOutput`, the runner package, and the built-in
+`prompt_agent`, as defined in the [RC.2 spec](spec-rc2.md). Keep the
+attempt lifecycle in `PromptQueue`. Replace Prompt Server's
+`AgentContext` with keyword-only `runner` and `emit` arguments and add
+the opt-in `MockRunner`. Preserve the stored agent name `"prompt"`,
+existing HTTP and SSE behavior, and Agent Proc's worker context.
+
+Reuse the existing regression tests for FIFO claims, duplicate
+`CheckForJobs` messages, output overflow, persistence before SSE, slot
+release, and recovery.
+
+## 4. Qualify and release
+
+**Status** — Requalification pending PromptQueue Refactoring. The prior
+`rc.2` revision passed qualification. Merge, version update, and release
+tag remain pending review.
 
 Run the full regression suite and the opt-in Claude and Codex smoke tests.
 Verify RAG DB with the direct handler binding and existing route API.

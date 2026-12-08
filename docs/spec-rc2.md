@@ -2,8 +2,8 @@
 
 **Status** — Draft for `v0.1.0-rc.2`. This is an architecture delta to the
 [RC.1 spec](spec.md), not a description of behavior already shipped. Keep
-the RC.1 public HTTP, configuration, and SSE contracts
-unless this draft explicitly changes them.
+the RC.1 public HTTP, configuration, and SSE contracts unless this draft
+explicitly changes them.
 
 ## Agreed topology
 
@@ -30,17 +30,78 @@ change or fork Hive Queue or Agent Proc.
 ## Python agent binding
 
 `PromptServer.agent(name, handler)` binds an async handler directly. Its
-signature is `async def handler(prompt: str, context: AgentContext) -> str`.
-This replaces the RC.1 startup factory contract. The server snapshots the
-registry when building the app and does not call a handler until its job
-is claimed.
+signature is:
 
-`PromptQueue` creates a context for each attempt with the shared runner
-and that attempt's output callback. `PromptRunner` adapts the configured
-Agent Proc Claude or Codex runner to the common output interface. A
-handler can use, reuse, or ignore that runner. The built-in `prompt`
-handler passes the stored text through and forwards output to
-`context.emit`. Registering a handler does not add an Agent Proc actor.
+```python
+async def handler(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
+    ...
+```
+
+This replaces both the RC.1 startup factory contract and the
+Prompt Server `AgentContext` used in earlier RC.2 drafts. Remove that
+wrapper and its public export. Do not support both handler signatures.
+The server snapshots the registry when building the app and does not
+call a handler until its job is claimed.
+
+Agent Proc's own `AgentContext` is unchanged. Agent Proc supplies it to
+the check worker so it can read the `CheckForJobs` message and release
+its slot. A registered job handler receives neither this context nor
+the check message. `PromptQueue` calls the handler directly with the
+stored prompt, the shared runner, and that attempt's output callback.
+Registering a job handler does not add an Agent Proc actor.
+
+### Built-in agent and runner profiles
+
+`create_server()` registers one built-in handler, `prompt_agent`, under
+the name `"prompt"`. Keep that stored agent name and the `POST /prompt`
+route unchanged so existing jobs still resolve after an upgrade.
+`PromptServer(settings)` starts with no registered handlers. The
+composition layer supplies registrations to `PromptQueue`. The queue
+does not add a built-in agent on its own.
+
+`PromptServer` creates one configured runner at startup and supplies it
+to `PromptQueue`. A handler can call that runner, reuse it, or ignore it.
+The built-in handler passes the stored text through with
+`await runner.run(prompt, emit=emit)`.
+
+| `runner.provider` | Profile |
+| --- | --- |
+| `claude` | Default. `PromptRunner` uses Agent Proc's Claude runner with the `sonnet` alias unless a model is configured. |
+| `codex` | Opt in. `PromptRunner` uses Agent Proc's Codex runner and lets the CLI choose its model unless a model is configured. |
+| `mock` | Opt in for local testing. `MockRunner` emits predictable chunks and returns deterministic text without starting a CLI, making network calls, or requiring provider credentials. |
+
+All profiles work with the same built-in agent. The mock is a runner,
+not a separate agent or a fallback for a failed live runner.
+
+## Queue layout and live output
+
+Use the following component layout under `src/prompt_server/queue/`.
+Keep supporting types next to the interface they describe rather than
+adding standalone `contracts.py` modules.
+
+| File | Responsibility |
+| --- | --- |
+| `prompt_queue.py` | Define `PromptQueue`. Own Agent Proc startup and shutdown, the handler registry, claiming and dispatching jobs, and the entire attempt lifecycle through persistence and slot release. Do not split attempt orchestration into a separate component. |
+| `queue_messages.py` | Define the typed `CheckForJobs` message carried by Hive Queue. |
+| `prompt_output.py` | Define `PromptOutput`, the private, bounded buffer for one attempt's live chunks. |
+| `runner/prompt_runner.py` | Define `PromptRunner`, the adapter over Agent Proc's existing Claude and Codex CLI runners. Keep the shared `Runner`, `OutputEvent`, and `OutputSink` types alongside it. Do not implement separate live provider runners. |
+| `runner/mock_runner.py` | Define `MockRunner`, the local profile that implements the same runner interface without using a model provider. |
+| `agents/__init__.py` | Define the `Agent` handler signature without a Prompt Server context wrapper. |
+| `agents/prompt_agent.py` | Define the built-in `prompt_agent` handler. Give other built-in handlers their own files as they are added. |
+
+The per-attempt `emit` callback accepts live chunks synchronously into
+`PromptOutput`. `PromptQueue` drains that buffer in order while the
+handler runs so the callback never has to wait for an async store write.
+The buffer is not a Hive Queue message stream. It does not assemble the
+final answer or publish SSE. Buffer overflow fails the attempt rather
+than silently dropping output and reporting success.
+
+`PromptQueue` saves stdout as an intermediate job preview before the
+event publisher exposes the committed update. Stderr goes to the console
+and does not become part of the preview. SSE remains in `api/` and never
+reads the buffer directly. The handler's returned string supplies the
+final response, whether or not the handler emitted any chunks. The queue
+settles output and terminal persistence before releasing the slot.
 
 ## HTTP acceptance and execution
 
@@ -98,7 +159,7 @@ again in FIFO order. The in-memory store remains non-durable. Repeated
 wake-ups must not cause duplicate claims or automatically restart a
 previously interrupted attempt.
 
-## Acceptance before replacing the dispatcher
+## Acceptance
 
 1. Block a runner with the default single slot. Submit, read, cancel, and
    retry other jobs without waiting for that runner. Observe one execution
@@ -118,7 +179,16 @@ previously interrupted attempt.
 5. Run the shared store, output, and SSE tests with memory and SQLite.
    Smoke-test a downstream app using the direct handler binding and
    existing route API. Verify registration and startup don't invoke
-   handlers and that each attempt has its own output context.
+   handlers. Verify that handlers get the stored prompt and the shared
+   runner, and that each attempt receives its own `emit` callback.
+6. Verify that live stdout is committed before its SSE event, that
+   overflow fails the attempt, and that a handler can return a final
+   response without emitting any chunks. Confirm the worker retains the
+   slot until output and the terminal write settle.
+7. Start the server with the `mock` profile and no provider credentials.
+   Submit to `POST /prompt` and verify predictable saved output, SSE
+   events, and a deterministic final result. Confirm Claude Sonnet remains
+   the default when no runner profile is selected.
 
 No multi-process scheduling, new persistence backend, or Hive Queue API
 changes are in scope for this candidate.
