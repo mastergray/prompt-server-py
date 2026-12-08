@@ -12,7 +12,8 @@ Agent Proc needs an upstream change.
 
 ## 1. Lock down the contract
 
-**Status** — Not started.
+**Status** — Complete. The acceptance tests were committed in `6ce2541`
+before runtime changes.
 
 Commit the acceptance tests before changing runtime code. Keep the shared
 store contract for memory and SQLite. Use a gated fake runner to verify
@@ -23,7 +24,7 @@ does not wait for execution.
 
 ## 2. Replace the dispatcher
 
-**Status** — Not started.
+**Status** — Implemented and verified with the local regression suite.
 
 Wire the existing HTTP routes to persist changes and signal work. Register
 an Agent Proc execution actor that receives the signal, calls

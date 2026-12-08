@@ -1,13 +1,17 @@
-"""FIFO dispatch with bounded slots and isolated attempt lifetimes."""
+"""Agent Proc execution and isolated attempt lifetimes."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import sys
-from threading import Lock
 from collections.abc import Mapping
 from dataclasses import dataclass
+from threading import Lock
+
+from agent_proc import (
+    AgentContext, AgentProc, AgentProcConfig, LLMRunner, LLMRunnerConfig, LLMRunnerResult, LLMRunnerRunConfig,
+)
 
 from .agents import Agent, ConsoleSink, OutputEvent
 from .sse import Event, JobEvents, outcome_event, status_event
@@ -21,6 +25,7 @@ _OUTPUT_OVERFLOW = JobError("RUNNER_FAILED", "The runner output buffer filled up
 _STORE_FAILED = JobError("STORE_FAILED", "The server could not save runner output.")
 _MISSING_AGENT = JobError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
 _CONSOLE_LOCK = Lock()
+_EXECUTION_AGENT = "execute-stored-job"
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,85 +75,112 @@ async def print_output(job_id: int, event: OutputEvent) -> None:
     await asyncio.to_thread(write)
 
 
-class Dispatcher:
-    """Claim jobs in order and retain each slot until its terminal write settles."""
+class _StoreBackedRunner(LLMRunner):
+    """Supply Agent Proc's required runner binding without bypassing the store."""
+
+    def __init__(self) -> None:
+        """Initialize the binding used by the internal execution actor only."""
+        super().__init__(LLMRunnerConfig(command=sys.executable))
+
+    async def run(self, prompt: str, config: LLMRunnerRunConfig | None = None) -> LLMRunnerResult:
+        """Reject direct model invocation because the stored job selects its agent."""
+        raise RuntimeError("Execution must use the stored job's registered agent.")
+
+
+class Execution:
+    """Use Agent Proc slots to run jobs claimed from the authoritative store."""
 
     def __init__(
         self, store: PromptStore, agents: Mapping[str, Agent], console: ConsoleSink, capacity: int,
         events: JobEvents, *, max_concurrent_jobs: int = 1,
     ) -> None:
-        """Initialize the dispatcher, its slot limit, and its shutdown signals."""
+        """Bind the actor and initialize lifecycle and storage guards."""
         self._store = store
         self._agents = agents
         self._console = console
         self._capacity = capacity
         self._events = events
-        self._max_concurrent_jobs = max_concurrent_jobs
-        self._active: set[asyncio.Task[None]] = set()
         self._terminal_blockers: set[tuple[int, int]] = set()
-        self._wake = asyncio.Event()
+        self._claim_failed = False
         self._stop = asyncio.Event()
         self._interrupt = asyncio.Event()
-        self._task: asyncio.Task[None] | None = None
+        self._settled = asyncio.Event()
+        self._settled.set()
+        self._queue = AgentProc(AgentProcConfig(
+            concurrent=True, concurrency=max_concurrent_jobs, on_halt=self._on_halt,
+        ))
+        self._queue.runner("store-backed", _StoreBackedRunner()).agent(
+            _EXECUTION_AGENT, "store-backed", self._execute,
+        )
 
-    #######################
-    # Dispatcher controls #
-    #######################
+    ######################
+    # Execution controls #
+    ######################
 
-    def start(self) -> None:
-        """Start the FIFO claim coordinator in the application event loop."""
-        self._task = asyncio.create_task(self._dispatch(), name="prompt-server dispatcher")
+    async def start(self) -> None:
+        """Activate wake-on-send scheduling and check the recovered backlog."""
+        await self._queue.start(_EXECUTION_AGENT, None)
 
     async def stop(self, grace_ms: int) -> None:
-        """Stop claims immediately and signal remaining attempts after the grace period."""
+        """Halt dispatch, then drain or interrupt the already active attempts."""
         self._stop.set()
-        self._wake.set()
-        if self._task is None:
-            return
+        await self._queue.halt(None)
         if grace_ms:
-            done, _ = await asyncio.wait({self._task}, timeout=grace_ms / 1_000)
-            if done:
-                await self._task
+            try:
+                await asyncio.wait_for(self._settled.wait(), timeout=grace_ms / 1_000)
+            except TimeoutError:
+                pass
+            else:
                 return
         self._interrupt.set()
-        await self._task
+        await self._settled.wait()
 
     def notify(self) -> None:
-        """Wake the coordinator after a submission or retry makes work available."""
-        self._wake.set()
+        """Keep at most one pending work signal regardless of backlog size."""
+        if not self._queue.is_active or self._stop.is_set() or self._terminal_blockers:
+            return
+        # A running check and a waiting signal are distinct. A submit
+        # after the check took its empty snapshot must leave a new signal.
+        if not self._queue.pending_count:
+            self._queue.send(_EXECUTION_AGENT, None)
+
+    async def _on_halt(self, cause: object) -> None:
+        """Contain unexpected actor errors while normal shutdown keeps its grace period."""
+        if cause is not None:
+            self._stop.set()
+            self._interrupt.set()
+            logger.error("The execution actor halted unexpectedly (%s).", type(cause).__name__)
 
     ##############################
     # Claim scheduling and slots #
     ##############################
 
-    async def _dispatch(self) -> None:
-        """Claim jobs in order whenever a slot is free and storage permits it."""
-        # One coordinator owns FIFO claims. Its task group keeps attempt
-        # tasks alive through cleanup, even after the claim loop stops.
-        claim_failed = False
-        async with asyncio.TaskGroup() as attempts:
-            while not self._stop.is_set():
-                # Clear before checking slots or claiming so a completion or
-                # submit during an asynchronous store operation is not lost.
-                self._wake.clear()
-                if self._terminal_blockers or len(self._active) >= self._max_concurrent_jobs:
-                    await self._wake.wait()
-                    continue
-                try:
-                    job = await self._events.commit(self._claim_next, status_event)
-                except StoreUnavailable:
-                    if not claim_failed:
-                        logger.error("The store is unavailable. Job claiming is paused.")
-                    claim_failed = True
-                    await self._wait_for_store()
-                    continue
-                claim_failed = False
-                if job is None:
-                    await self._wake.wait()
-                    continue
-                task = attempts.create_task(self._run_claim(job), name=f"prompt-server job {job.id}")
-                self._active.add(task)
-                task.add_done_callback(self._release_slot)
+    async def _execute(self, ctx: AgentContext) -> None:
+        """Claim once and retain the Agent Proc slot until the attempt settles."""
+        self._settled.clear()
+        try:
+            try:
+                job = await self._events.commit(self._claim_next, status_event)
+            except StoreUnavailable:
+                if not self._claim_failed:
+                    logger.error("The store is unavailable. Job claiming is paused.")
+                self._claim_failed = True
+                await self._wait_for_store()
+                self.notify()
+                return
+            self._claim_failed = False
+            if job is None:
+                return
+            # A successful claim hints that other work may also be present.
+            # Let spare slots check without waiting for this runner to finish.
+            if self._queue.in_flight < self._queue.concurrency:
+                self.notify()
+            await self._run_claim(job)
+            self.notify()
+        finally:
+            ctx.done()
+            if not self._queue.in_flight:
+                self._settled.set()
 
     async def _claim_next(self) -> Job | None:
         """Check shutdown and storage gates before asking the store to claim a job."""
@@ -157,13 +189,6 @@ class Dispatcher:
         if self._stop.is_set() or self._terminal_blockers:
             return None
         return await self._store.claim_next()
-
-    def _release_slot(self, task: asyncio.Task[None]) -> None:
-        """Return a completed attempt's slot to the scheduler."""
-        # This runs after the entire attempt task, not just after the CLI
-        # exits. Output drains and terminal persistence still occupy a slot.
-        self._active.discard(task)
-        self._wake.set()
 
     ################################
     # Attempt execution and output #
@@ -227,6 +252,8 @@ class Dispatcher:
     async def _produce(self, job: Job, agent: Agent, handoff: OutputHandoff) -> str:
         """Run the agent and close its output handoff when it exits."""
         try:
+            if self._stop.is_set():
+                raise asyncio.CancelledError
             return await agent.run(job.prompt, emit=handoff.emit)
         finally:
             handoff.close()
@@ -278,7 +305,7 @@ class Dispatcher:
             else:
                 if not saved:
                     logger.error("The terminal write was rejected for job %d's attempt.", job.id)
-                    # A rejected attempt must never advance the dispatcher.
+                    # A rejected attempt must never advance execution.
                     await self._stop.wait()
                 return
 
@@ -295,9 +322,7 @@ class Dispatcher:
             self._terminal_blockers.add(key)
             raise
         if saved:
-            if key in self._terminal_blockers:
-                self._terminal_blockers.remove(key)
-                self._wake.set()
+            self._terminal_blockers.discard(key)
         else:
             self._terminal_blockers.add(key)
         return saved

@@ -77,7 +77,7 @@ class AgentProcRunner:
 
     async def run(self, prompt: str, *, emit: OutputSink) -> str:
         """Adapt raw CLI output to server events and return the final response."""
-        # Keep provider-specific events on the adapter side. The dispatcher
+        # Keep provider-specific events on the adapter side. The worker
         # sees only decoded pipes and writes the authoritative result once.
         def on_stream(event: LLMRunnerStreamEvent) -> None:
             if isinstance(event, LLMRunnerOutputEvent):

@@ -41,7 +41,7 @@ from .jobs import Jobs
 from .sqlite_store import SQLitePromptStore
 from .sse import JobEvents, stream_prompt_events
 from .store import MemoryPromptStore, PromptStore
-from .worker import Dispatcher, print_output
+from .worker import Execution, print_output
 
 StoreFactory = Callable[[], PromptStore]
 RouteHandler = Callable[..., object]
@@ -145,18 +145,18 @@ class PromptServer:
             async with AsyncExitStack() as resources:
                 store = await self._open_store(resources)
                 events = JobEvents(store)
-                dispatcher = Dispatcher(
+                execution = Execution(
                     store, agents, self._console_sink, self._output_buffer_capacity, events,
                     max_concurrent_jobs=settings.max_concurrent_jobs,
                 )
-                jobs = Jobs(store, agents, dispatcher, settings.max_prompt_bytes, events)
+                jobs = Jobs(store, agents, execution.notify, settings.max_prompt_bytes, events)
                 # Durable recovery has already run. Don't publish the job
                 # service or claim work until saved jobs can be routed.
                 await jobs.validate_pending_agents()
                 app.state.job_events = events
                 app.state.jobs = jobs
                 app.state.bearer_token = token
-                dispatcher.start()
+                await execution.start()
                 try:
                     yield
                 finally:
@@ -165,7 +165,7 @@ class PromptServer:
                     try:
                         # Keep the store and event hub alive for the final
                         # writes from jobs finishing during shutdown.
-                        await dispatcher.stop(settings.shutdown_grace_ms)
+                        await execution.stop(settings.shutdown_grace_ms)
                     finally:
                         events.close()
                         del app.state.job_events

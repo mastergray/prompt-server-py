@@ -2,26 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import asyncio
+from collections.abc import Awaitable, Callable, Mapping
 
 from .agents import Agent
 from .config import ConfigurationError
 from .sse import JobEvents, status_event
 from .store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
-from .worker import Dispatcher
 
 
 class Jobs:
     """Validate routing and input before invoking atomic store operations."""
 
     def __init__(
-        self, store: PromptStore, agents: Mapping[str, Agent], dispatcher: Dispatcher,
+        self, store: PromptStore, agents: Mapping[str, Agent], signal_work: Callable[[], None],
         max_prompt_bytes: int, events: JobEvents,
     ) -> None:
-        """Bind the shared store, agent registry, dispatcher, and event publisher."""
+        """Bind the store, agent registry, work signal, and event publisher."""
         self._store = store
         self._agents = agents
-        self._dispatcher = dispatcher
+        self._signal_work = signal_work
         self._max_prompt_bytes = max_prompt_bytes
         self._events = events
         self._accepting = True
@@ -56,7 +56,7 @@ class Jobs:
     #########################
 
     async def submit(self, *, agent: str, prompt: str) -> Job:
-        """Persist a pending job and wake the dispatcher without running the agent inline."""
+        """Persist a pending job and signal work without running the agent inline."""
         self._ensure_accepting()
         self._require_agent(agent)
         if not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt:
@@ -67,11 +67,7 @@ class Jobs:
             raise JobOperationError("INVALID_PROMPT", "The prompt is not valid UTF-8 text.") from None
         if size > self._max_prompt_bytes:
             raise JobOperationError("INVALID_PROMPT", "The prompt exceeds the byte limit.")
-        try:
-            return await self._store.create(prompt, agent=agent)
-        finally:
-            # SQLite can commit after the HTTP waiter has been cancelled.
-            self._dispatcher.notify()
+        return await self._accept_work(self._store.create(prompt, agent=agent))
 
     async def read(self, job_id: int) -> Job:
         """Read the latest snapshot or raise the public not-found error."""
@@ -98,10 +94,21 @@ class Jobs:
         # Agent assignment and the registry are immutable. Checking them here
         # does not replace the store's atomic state guard on the write.
         self._require_agent(job.agent)
+        return await self._accept_work(
+            self._events.commit(lambda: self._store.retry_failed(job_id), status_event),
+        )
+
+    async def _accept_work(self, write: Awaitable[Job]) -> Job:
+        """Signal only after the write settles, even if the HTTP waiter is gone."""
         try:
-            return await self._events.commit(lambda: self._store.retry_failed(job_id), status_event)
-        finally:
-            self._dispatcher.notify()
+            saved = await write
+        except asyncio.CancelledError:
+            # SQLite and the event boundary wait for an already-started
+            # write before raising cancellation, so it may have committed.
+            self._signal_work()
+            raise
+        self._signal_work()
+        return saved
 
     ##################
     # Service guards #
