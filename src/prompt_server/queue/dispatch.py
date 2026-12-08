@@ -27,7 +27,12 @@ _OUTPUT_OVERFLOW = JobError("RUNNER_FAILED", "The runner output buffer filled up
 _STORE_FAILED = JobError("STORE_FAILED", "The server could not save runner output.")
 _MISSING_AGENT = JobError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
 _CONSOLE_LOCK = Lock()
-_EXECUTION_AGENT = "execute-stored-job"
+_JOB_CHECK_WORKER = "check-for-jobs"
+
+
+@dataclass(frozen=True, slots=True)
+class CheckForJobs:
+    """Ask the queue worker to claim the next stored job, without naming a job."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,8 +82,8 @@ async def print_output(job_id: int, event: OutputEvent) -> None:
     await asyncio.to_thread(write)
 
 
-class _StoreBackedRunner(LLMRunner):
-    """Supply Agent Proc's required runner binding without bypassing the store."""
+class _DispatchOnlyRunner(LLMRunner):
+    """Satisfy Agent Proc's runner binding for a worker that only dispatches."""
 
     def __init__(self) -> None:
         """Initialize the binding used by the internal execution actor only."""
@@ -112,17 +117,18 @@ class PromptQueue:
         self._queue = AgentProc(AgentProcConfig(
             concurrent=True, concurrency=max_concurrent_jobs, on_halt=self._on_halt,
         ))
-        self._queue.runner("store-backed", _StoreBackedRunner()).agent(
-            _EXECUTION_AGENT, "store-backed", self._execute,
+        runner_id = "dispatch-only"
+        self._queue.runner(runner_id, _DispatchOnlyRunner()).agent(
+            _JOB_CHECK_WORKER, runner_id, self._handle_check_for_jobs,
         )
 
-    ######################
-    # Execution controls #
-    ######################
+    ##################
+    # Queue controls #
+    ##################
 
     async def start(self) -> None:
-        """Activate wake-on-send scheduling and check the recovered backlog."""
-        await self._queue.start(_EXECUTION_AGENT, None)
+        """Activate the worker with a check for recovered jobs."""
+        await self._queue.start(_JOB_CHECK_WORKER, CheckForJobs())
 
     async def stop(self, grace_ms: int) -> None:
         """Halt dispatch, then drain or interrupt the already active attempts."""
@@ -138,14 +144,18 @@ class PromptQueue:
         self._interrupt.set()
         await self._settled.wait()
 
-    def notify_work_available(self) -> None:
-        """Keep at most one pending work signal regardless of backlog size."""
+    def is_agent_registered(self, name: str) -> bool:
+        """Check the same handler registry used to dispatch claimed jobs."""
+        return name in self._agents
+
+    def dispatch_check_for_jobs(self) -> None:
+        """Send a store check to the worker unless one is already queued."""
         if not self._queue.is_active or self._stop.is_set() or self._terminal_blockers:
             return
-        # A running check and a waiting signal are distinct. A submit
-        # after the check took its empty snapshot must leave a new signal.
+        # A running check and a queued check are distinct. A submit after
+        # the worker sees an empty snapshot must be able to queue a new check.
         if not self._queue.pending_count:
-            self._queue.send(_EXECUTION_AGENT, None)
+            self._queue.send(_JOB_CHECK_WORKER, CheckForJobs())
 
     async def _on_halt(self, cause: object) -> None:
         """Contain unexpected actor errors while normal shutdown keeps its grace period."""
@@ -158,10 +168,13 @@ class PromptQueue:
     # Claim scheduling and slots #
     ##############################
 
-    async def _execute(self, ctx: DispatchContext) -> None:
-        """Claim once and retain the Agent Proc slot until the attempt settles."""
+    async def _handle_check_for_jobs(self, ctx: DispatchContext) -> None:
+        """Handle one check and dispatch the claimed job in the same slot."""
         self._settled.clear()
         try:
+            if not isinstance(ctx.task.data, CheckForJobs):
+                logger.error("The job check worker received an unexpected message (%s).", type(ctx.task.data).__name__)
+                return
             try:
                 job = await self._events.commit(self._claim_next, status_event)
             except StoreUnavailable:
@@ -169,7 +182,7 @@ class PromptQueue:
                     logger.error("The store is unavailable. Job claiming is paused.")
                 self._claim_failed = True
                 await self._wait_for_store()
-                self.notify_work_available()
+                self.dispatch_check_for_jobs()
                 return
             self._claim_failed = False
             if job is None:
@@ -177,9 +190,9 @@ class PromptQueue:
             # A successful claim hints that other work may also be present.
             # Let spare slots check without waiting for this runner to finish.
             if self._queue.in_flight < self._queue.concurrency:
-                self.notify_work_available()
-            await self._run_claim(job)
-            self.notify_work_available()
+                self.dispatch_check_for_jobs()
+            await self._dispatch_job(job)
+            self.dispatch_check_for_jobs()
         finally:
             ctx.done()
             if not self._queue.in_flight:
@@ -197,8 +210,8 @@ class PromptQueue:
     # Attempt execution and output #
     ################################
 
-    async def _run_claim(self, job: Job) -> None:
-        """Resolve the assigned agent, run the claim, and persist its outcome."""
+    async def _dispatch_job(self, job: Job) -> None:
+        """Deliver a claimed job to its registered handler without another queue hop."""
         agent = self._agents.get(job.agent)
         if self._stop.is_set():
             outcome = Outcome(error=_INTERRUPTED)
@@ -214,8 +227,8 @@ class PromptQueue:
         # The runner callback cannot await. A separate consumer drains its
         # queue, while the attempt owns cancellation and waits for cleanup.
         handoff = OutputHandoff(self._capacity)
-        producer = asyncio.create_task(self._produce(job, agent, handoff))
-        consumer = asyncio.create_task(self._consume(job, handoff))
+        producer = asyncio.create_task(self._invoke_agent(job, agent, handoff))
+        consumer = asyncio.create_task(self._persist_output(job, handoff))
         overflow = asyncio.create_task(handoff.overflow.wait())
         interrupt = asyncio.create_task(self._interrupt.wait())
         try:
@@ -252,7 +265,7 @@ class PromptQueue:
                     task.cancel()
             await asyncio.gather(producer, consumer, overflow, interrupt, return_exceptions=True)
 
-    async def _produce(self, job: Job, agent: Agent, handoff: OutputHandoff) -> str:
+    async def _invoke_agent(self, job: Job, agent: Agent, handoff: OutputHandoff) -> str:
         """Run the agent and close its output handoff when it exits."""
         try:
             if self._stop.is_set():
@@ -262,7 +275,7 @@ class PromptQueue:
         finally:
             handoff.close()
 
-    async def _consume(self, job: Job, handoff: OutputHandoff) -> None:
+    async def _persist_output(self, job: Job, handoff: OutputHandoff) -> None:
         """Drain raw events, saving stdout before publishing or printing it."""
         while True:
             await handoff.ready.wait()

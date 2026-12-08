@@ -16,12 +16,14 @@ bootstrap, and the event publisher are adapters, not actors.
 | --- | --- |
 | HTTP routes and job service | Authenticate and validate requests, including the assigned agent where applicable. The job service uses `PromptStore` directly to submit, read, cancel, or retry. After a successful submit or retry, it signals that work is available. |
 | `PromptStore` | Own the authoritative pending backlog, FIFO claim order, job history, and atomic attempt transitions. Keep `claim_next()` for both memory and SQLite. |
-| `PromptQueue` | Own the Agent Proc execution actor. The actor receives a wake-up, claims the oldest pending job, and invokes its assigned handler in the same slot. Record output and the terminal outcome before releasing the slot. |
+| `PromptQueue` | Own the handler registry and the Agent Proc worker. Dispatch `CheckForJobs` to that worker. The worker claims the oldest pending job and dispatches its prompt to the registered handler in the same slot. Record output and the terminal outcome before releasing the slot. |
 | Event publisher | Publish committed state and output through the existing SSE adapter. Slow subscribers do not occupy runner slots. |
 
-Hive Queue schedules actor invocations, not stored jobs. A work-available
-message does not contain a prompt, job ID, or second copy of the pending
-backlog. The store is the only source of truth for what remains runnable.
+Hive Queue schedules worker invocations, not stored jobs. The
+`CheckForJobs` message carries no prompt, job ID, or second copy of the
+pending backlog. The store is the only source of truth for what remains
+runnable. The job service uses the queue's registry lookup to validate a
+job's recipient without maintaining a separate list of agent names.
 There is no control queue and no separate HTTP control actor. Do not
 change or fork Hive Queue or Agent Proc.
 

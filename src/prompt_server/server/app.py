@@ -135,7 +135,9 @@ class PromptServer:
                     store, runner, agents, self._console_sink, self._output_buffer_capacity, events,
                     max_concurrent_jobs=settings.max_concurrent_jobs,
                 )
-                jobs = Jobs(store, frozenset(agents), queue.notify_work_available, settings.max_prompt_bytes, events)
+                jobs = Jobs(
+                    store, queue.is_agent_registered, queue.dispatch_check_for_jobs, settings.max_prompt_bytes, events,
+                )
                 # Durable recovery has already run. Don't publish the job
                 # service or claim work until saved jobs can be routed.
                 await jobs.validate_pending_agents()

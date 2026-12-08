@@ -1,8 +1,9 @@
 # Prompt Server for Python — v0.1.0-rc.2
 
 This candidate replaces the custom dispatcher with one Agent Proc execution
-actor. `PromptStore` remains the only job backlog. Hive Queue carries wake-up
-signals without job IDs or prompt text.
+actor. `PromptStore` remains the only job backlog. Hive Queue dispatches
+`CheckForJobs` to the worker without job IDs or prompt text. The worker
+dispatches each claimed prompt directly to its registered handler.
 
 ## What changed
 

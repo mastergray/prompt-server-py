@@ -9,6 +9,7 @@ import pytest
 from agent_proc import AgentContext, AgentFunction, AgentProc
 from hive_queue import HIVE_QUEUE_CALLER
 
+from prompt_server.queue.dispatch import CheckForJobs
 from prompt_server.storage.store import Job, MemoryPromptStore
 from tests.support import ControlledRunner, job_detail, local_client, make_server, submit, success, until_status, wait
 
@@ -91,7 +92,7 @@ async def test_submit_after_empty_result_is_not_lost_while_slot_is_released() ->
 async def test_idle_execution_uses_one_agent_proc_actor_and_tolerates_duplicate_wakes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Observe actual Agent Proc dispatch and replay a real work-available message."""
+    """Observe the typed check dispatch and replay it without duplicating a job."""
     registered: list[tuple[AgentProc, str]] = []
     delivered: list[AgentContext] = []
     claims: list[tuple[int, str | None]] = []
@@ -135,6 +136,7 @@ async def test_idle_execution_uses_one_agent_proc_actor_and_tolerates_duplicate_
         await wait(idle)
         assert proc.concurrent and proc.concurrency == 1
         assert not claims and not runner.calls
+        assert [ctx.task.data for ctx in delivered] == [CheckForJobs()]
         idle.clear()
         before = len(delivered)
 
@@ -143,6 +145,7 @@ async def test_idle_execution_uses_one_agent_proc_actor_and_tolerates_duplicate_
         assert len(delivered) == before + 1
         task = delivered[-1].task
         assert task.to == actor_id
+        assert task.data == CheckForJobs()
         assert claims == [(saved["id"], actor_id)]
 
         # Inject redundant real messages while the single invocation owns the slot.

@@ -14,13 +14,13 @@ class Jobs:
     """Validate routing and input before invoking atomic store operations."""
 
     def __init__(
-        self, store: PromptStore, agent_names: frozenset[str], signal_work: Callable[[], None],
+        self, store: PromptStore, is_agent_registered: Callable[[str], bool], dispatch_check_for_jobs: Callable[[], None],
         max_prompt_bytes: int, events: JobEvents,
     ) -> None:
-        """Bind the store, known agent names, work signal, and event publisher."""
+        """Bind the store, agent lookup, job check dispatch, and event publisher."""
         self._store = store
-        self._agent_names = agent_names
-        self._signal_work = signal_work
+        self._is_agent_registered = is_agent_registered
+        self._dispatch_check_for_jobs = dispatch_check_for_jobs
         self._max_prompt_bytes = max_prompt_bytes
         self._events = events
         self._accepting = True
@@ -42,7 +42,7 @@ class Jobs:
         before_id = None
         while True:
             page = await self._store.list_jobs(filters=filters, limit=200, before_id=before_id)
-            missing.update(job.agent for job in page.items if job.agent not in self._agent_names)
+            missing.update(job.agent for job in page.items if not self._is_agent_registered(job.agent))
             before_id = page.next_before_id
             if before_id is None:
                 break
@@ -66,7 +66,7 @@ class Jobs:
             raise JobOperationError("INVALID_PROMPT", "The prompt is not valid UTF-8 text.") from None
         if size > self._max_prompt_bytes:
             raise JobOperationError("INVALID_PROMPT", "The prompt exceeds the byte limit.")
-        return await self._accept_work(self._store.create(prompt, agent=agent))
+        return await self._persist_and_dispatch_check(self._store.create(prompt, agent=agent))
 
     async def read(self, job_id: int) -> Job:
         """Read the latest snapshot or raise the public not-found error."""
@@ -93,20 +93,20 @@ class Jobs:
         # Agent assignment and the registry are immutable. Checking them here
         # does not replace the store's atomic state guard on the write.
         self._require_agent(job.agent)
-        return await self._accept_work(
+        return await self._persist_and_dispatch_check(
             self._events.commit(lambda: self._store.retry_failed(job_id), status_event),
         )
 
-    async def _accept_work(self, write: Awaitable[Job]) -> Job:
-        """Signal only after the write settles, even if the HTTP waiter is gone."""
+    async def _persist_and_dispatch_check(self, write: Awaitable[Job]) -> Job:
+        """Dispatch a check after the write settles, even if the HTTP waiter is gone."""
         try:
             saved = await write
         except asyncio.CancelledError:
             # SQLite and the event boundary wait for an already-started
             # write before raising cancellation, so it may have committed.
-            self._signal_work()
+            self._dispatch_check_for_jobs()
             raise
-        self._signal_work()
+        self._dispatch_check_for_jobs()
         return saved
 
     ##################
@@ -115,7 +115,7 @@ class Jobs:
 
     def _require_agent(self, name: str) -> None:
         """Reject a submission or retry whose assigned agent is unavailable."""
-        if name not in self._agent_names:
+        if not self._is_agent_registered(name):
             raise JobOperationError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
 
     def _ensure_accepting(self) -> None:

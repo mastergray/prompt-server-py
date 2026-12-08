@@ -76,12 +76,16 @@ return `202` once the store write succeeds. They don't wait for an
 execution slot or a runner result. Read, list, and cancel use the store
 without going through the execution queue.
 
-One Agent Proc instance uses Hive Queue to deliver work-available signals,
-not job payloads. The execution actor claims the oldest pending job from
-`PromptStore`, which is the only job backlog. A slot stays occupied until
-the runner exits, output is saved, and the terminal write settles. The
-default is one slot. Raising `max_concurrent_jobs` allows jobs to finish
-out of order without changing FIFO claim order.
+There are two dispatches. `PromptQueue` sends a `CheckForJobs` message
+to the Agent Proc worker through Hive Queue. That message carries no job
+payload. The worker claims the oldest pending job from `PromptStore`,
+then dispatches the stored prompt directly to the named agent. The job
+doesn't go through Hive Queue.
+
+A slot stays occupied until the runner exits, output is saved, and the
+terminal write settles. The default is one slot. Raising
+`max_concurrent_jobs` allows jobs to finish out of order without changing
+FIFO claim order.
 
 ## Configuration reference
 
@@ -221,7 +225,7 @@ reference it. The server won't substitute a different agent.
 | Package | What it owns |
 | --- | --- |
 | [`server/`](src/prompt_server/server) | `PromptServer`, startup configuration, and the CLI. It wires the other components together. Bind agents and routes here, then call `.build()` for an ASGI app or `.launch()` to start the server. |
-| [`jobs/`](src/prompt_server/jobs) | The job operations exposed to routes. It validates submissions and agent names, delegates state changes to storage, and signals runnable work after submit or retry. |
+| [`jobs/`](src/prompt_server/jobs) | The job operations exposed to routes. It validates submissions, checks names against the queue's handler registry, and requests a job check after a submit or retry commits. |
 | [`storage/`](src/prompt_server/storage) | Job records, atomic state transitions, and the FIFO backlog. Memory and SQLite implement the same `PromptStore` contract. |
 | [`queue/`](src/prompt_server/queue) | `PromptQueue` owns the Agent Proc wake-up queue, job claims, and attempt cleanup. `PromptRunner` adapts Agent Proc's configured CLI runner. Each built-in handler lives in `queue/agents/`. Wake-ups carry no job payload. |
 | [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use the jobs service rather than calling the runner. |
