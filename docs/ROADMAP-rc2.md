@@ -125,7 +125,7 @@ factory values and reuse the existing failure, shutdown, recovery, and
 SSE tests. Preserve saved error codes and messages, logging behavior,
 and the queue, HTTP, and SSE contracts.
 
-## 4. Direct composition and qualification
+## 4. Direct composition, job lifecycle, and qualification
 
 ### Coding style for the refactor
 
@@ -207,6 +207,69 @@ and the opt-in live Claude and Codex checks. Verify the downstream
 does not call for additional class refactors. Update the README and
 provide migration examples for custom stores and runners before
 proposing a release.
+
+### 4.4. PromptJob lifecycle and output observation
+
+**Status** — Planned. This is part of RC.2. Milestone 4.3 records
+qualification before this refactor. Recheck the affected contracts
+before proposing RC.2 for release.
+
+Refactor the existing `Job` record into `PromptJob`, the saved state
+from HTTP submission to final response or error. Define `PromptJob`
+and `CheckForWork` in `jobs/prompt_job.py`, and have
+`PromptJob.check_for_work()` create the payload-free wake-up. Retire
+`prompt_queue_messages.py` and update its internal imports and tests.
+`PromptQueue` claims the job and owns the run, including its private
+`PromptOutput` buffer and the attempt-bound `on_prompt_output`
+callback. Pass that callback as the handler's existing `emit`
+argument. Do not send a second copy of the job through Hive Queue.
+
+Send `CheckForWork` to the queue-facing `prompt_agent` entry point.
+Register that entry point through Agent Proc's inherited Hive Queue
+worker API and remove the separate wake-up worker and
+`_DispatchOnlyRunner`. Claim and invoke the job's assigned handler
+in the same slot, keeping the existing handler signature and custom
+agent registrations. Remove `_Outcome` from `prompt_queue.py` without
+adding a replacement class. Save the returned response or `JobError`
+as the `PromptJob` terminal state. If a terminal write fails, retry
+that write with the same result without rerunning the prompt.
+
+Give `PromptQueue` one `options` parameter backed by
+`PromptQueueOptions`, defined in its own `prompt_queue_options.py`
+module. Move the per-attempt chunk limit to
+`runner_output_capacity` and the execution limit to
+`max_concurrent_jobs`, preserving their defaults. Keep the existing
+server configuration names. Have `PromptServer` register the console
+writer as an optional output listener instead of passing it to the
+queue constructor.
+
+Keep `PromptStore` authoritative for output and status. Refactor the
+handoff currently handled by `JobEvents` so the queue saves progress
+without depending on the SSE adapter. Use one notification path for
+committed changes from both queue and HTTP operations. SSE subscribes
+to those changes by job ID, not to the raw output callback or buffer.
+Keep `PromptJob` passive, preserve stdout persistence and stderr
+console delivery, and keep the existing HTTP and SSE contracts.
+
+Commit acceptance tests before implementation. Cover the message
+factory, the same job ID from submission to completion, streamed
+preview followed by a final answer or failure, per-attempt callback
+isolation, stale attempt writes after retry, and cancellation with no
+runner output. Verify a racing write is visible in the SSE snapshot or
+job-scoped stream and that a slow subscriber does not hold up the
+runner. Verify the options independently control buffering and
+concurrency, and that the queue works without a console listener.
+Verify direct `CheckForWork` delivery, dispatch to both default and
+custom handlers, and terminal write retry without runner re-execution.
+Reuse FIFO, shutdown, and SQLite restart checks. Follow the class,
+import, and instance-field documentation guidance above for files
+changed by the refactor.
+
+Include `prompt_output.py` in the style refactor. Review
+`PromptOutput` and `PromptOutputEvent` for class section order,
+docstrings, import comments, and field documentation. Reuse the
+existing FIFO drain, overflow, and close tests to confirm the style
+changes preserve behavior.
 
 Review and push the updated `rc.2` branch before merging into `main`. Once the
 candidate is accepted, merge it, update the release version on `main`,
