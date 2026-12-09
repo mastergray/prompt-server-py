@@ -98,7 +98,7 @@ async def test_queue_freezes_registration_before_awaiting_store_start() -> None:
             queue.agent("late", prompt_agent)
     finally:
         release.set()
-        with pytest.raises(ConfigurationError, match="pending jobs.*late"):
+        with pytest.raises(ConfigurationError, match=r"(?i)pending jobs.*late"):
             await startup
 
     saved = await store.get(job.id)
