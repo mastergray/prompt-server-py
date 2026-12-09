@@ -6,10 +6,9 @@ import asyncio
 from contextvars import ContextVar
 
 import pytest
-from agent_proc import AgentContext, AgentFunction, AgentProc
-from hive_queue import HIVE_QUEUE_CALLER
+from agent_proc import AgentProc
+from hive_queue import HIVE_QUEUE_CALLER, HiveQueueWorkerContext
 
-from prompt_server.queue.prompt_queue_messages import CheckForJobs
 from prompt_server.storage.mock_store import MockStore
 from prompt_server.storage.store import Job
 from tests.support import ControlledRunner, job_detail, local_client, make_server, submit, success, until_status, wait
@@ -90,25 +89,26 @@ async def test_submit_after_empty_result_is_not_lost_while_slot_is_released() ->
     assert runner.calls == ["committed during empty check"]
 
 
-async def test_idle_execution_uses_one_agent_proc_actor_and_tolerates_duplicate_wakes(
+async def test_prompt_agent_consumes_the_wake_up_directly_and_tolerates_duplicate_wakes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Observe the typed check dispatch and replay it without duplicating a job."""
+    """Observe typed work delivery and replay it without duplicating a job."""
+    from prompt_server.jobs.prompt_job import PromptJob
     registered: list[tuple[AgentProc, str]] = []
-    delivered: list[AgentContext] = []
+    delivered: list[HiveQueueWorkerContext] = []
     claims: list[tuple[int, str | None]] = []
     idle = asyncio.Event()
     current_actor: ContextVar[str | None] = ContextVar("execution_actor", default=None)
-    register = AgentProc.agent
+    register = AgentProc.worker
 
-    def observe_agent(proc: AgentProc, agent_id: str, runner_id: str, fn: AgentFunction) -> AgentProc:
+    def observe_worker(proc: AgentProc, agent_id: str, fn) -> AgentProc:
         """Wrap the registered callback without replacing Agent Proc scheduling."""
         registered.append((proc, agent_id))
 
-        async def observed(ctx: AgentContext) -> None:
+        async def observed(ctx: HiveQueueWorkerContext) -> None:
             """Track callback delivery and signal that the queue has settled."""
             delivered.append(ctx)
-            marker = current_actor.set(ctx.agent_id)
+            marker = current_actor.set(agent_id)
             try:
                 await fn(ctx)
             finally:
@@ -116,7 +116,7 @@ async def test_idle_execution_uses_one_agent_proc_actor_and_tolerates_duplicate_
                 if not proc.in_flight and not proc.pending_count:
                     idle.set()
 
-        return register(proc, agent_id, runner_id, observed)
+        return register(proc, agent_id, observed)
 
     class ObservedStore(MockStore):
         """Record successful store claims and which actor made them."""
@@ -128,16 +128,17 @@ async def test_idle_execution_uses_one_agent_proc_actor_and_tolerates_duplicate_
                 claims.append((job.id, current_actor.get()))
             return job
 
-    monkeypatch.setattr(AgentProc, "agent", observe_agent)
+    monkeypatch.setattr(AgentProc, "worker", observe_worker)
     runner = ControlledRunner()
     held = runner.script("one stored attempt")
     async with local_client(make_server(runner, store_factory=ObservedStore)) as client:
-        assert len(registered) == 1, "Expected one registered Agent Proc execution actor"
+        assert len(registered) == 1, "Expected a single registered queue entry point"
         proc, actor_id = registered[0]
         await wait(idle)
+        assert actor_id == "prompt_agent" and not proc.runners
         assert proc.concurrent and proc.concurrency == 1
         assert not claims and not runner.calls
-        assert [ctx.task.data for ctx in delivered] == [CheckForJobs()]
+        assert [ctx.task.data for ctx in delivered] == [PromptJob.check_for_work()]
         idle.clear()
         before = len(delivered)
 
@@ -146,7 +147,7 @@ async def test_idle_execution_uses_one_agent_proc_actor_and_tolerates_duplicate_
         assert len(delivered) == before + 1
         task = delivered[-1].task
         assert task.to == actor_id
-        assert task.data == CheckForJobs()
+        assert task.data == PromptJob.check_for_work()
         assert claims == [(saved["id"], actor_id)]
 
         # Inject redundant real messages while the single invocation owns the slot.

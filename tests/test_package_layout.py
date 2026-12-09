@@ -12,9 +12,9 @@ import prompt_server
     ("component", "modules"),
     [
         ("api", ("routes", "sse")),
-        ("jobs", ("service",)),
+        ("jobs", ("prompt_job", "service")),
         ("queue", (
-            "prompt_queue", "prompt_queue_messages", "prompt_output", "runner", "runner.prompt_runner",
+            "prompt_queue", "prompt_queue_options", "prompt_output", "runner", "runner.prompt_runner",
             "runner.mock_runner", "agents", "agents.prompt_agent",
         )),
         ("server", ("app", "cli", "config")),

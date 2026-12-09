@@ -153,11 +153,12 @@ async def test_output_write_failure_stops_runner_and_does_not_print_failed_chunk
         await until_status(client, later["id"], "DONE")
 
 
-async def test_terminal_write_failure_pauses_dispatch_then_saves_without_rerun() -> None:
+@pytest.mark.parametrize("fails", [False, True])
+async def test_terminal_write_failure_pauses_dispatch_then_saves_without_rerun(fails: bool) -> None:
     runner = ControlledRunner()
-    first = runner.script("first", error=RuntimeError("failed"))
+    first = runner.script("first", result="", error=RuntimeError("failed") if fails else None)
     first_write_failed, writable = asyncio.Event(), asyncio.Event()
-    attempted_ids: list[int] = []
+    writes: list[tuple[int, str | None, JobError | None]] = []
 
     class FlakyTerminalStore(MockStore):
         """Simulate terminal writes failing until the backing store recovers."""
@@ -166,7 +167,7 @@ async def test_terminal_write_failure_pauses_dispatch_then_saves_without_rerun()
             self, job_id: int, attempt: int, *, response: str | None = None, error: JobError | None = None,
         ) -> bool:
             """Fail and notify the test until terminal writes are allowed again."""
-            attempted_ids.append(job_id)
+            writes.append((job_id, response, error))
             if not writable.is_set():
                 first_write_failed.set()
                 raise StoreUnavailable("temporary failure")
@@ -183,11 +184,16 @@ async def test_terminal_write_failure_pauses_dispatch_then_saves_without_rerun()
             assert (await job_detail(client, two["id"]))["status"] == "PENDING"
             assert runner.calls == ["first"]
             writable.set()
-            outcome = await until_status(client, one["id"], "ERROR")
-            assert outcome["error"]["code"] == "RUNNER_FAILED"
+            outcome = await until_status(client, one["id"], "ERROR" if fails else "DONE")
+            if fails:
+                assert outcome["error"]["code"] == "RUNNER_FAILED"
+            else:
+                assert outcome["response"] == ""
             await until_status(client, two["id"], "DONE")
             assert runner.calls == ["first", "second"]
-            assert attempted_ids.count(one["id"]) >= 2
+            first_writes = [write for write in writes if write[0] == one["id"]]
+            assert len(first_writes) >= 2
+            assert all(write == first_writes[0] for write in first_writes)
         finally:
             writable.set()
 
