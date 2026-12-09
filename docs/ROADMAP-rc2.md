@@ -129,6 +129,9 @@ and the queue, HTTP, and SSE contracts.
 
 ### Coding style for the refactor
 
+See the [coding guide](../doc/code-gudie.md) for reusable Python style
+and package organization conventions.
+
 Use the conventions established in
 [PromptQueue's RC.2 refactor](spec-rc2.md#promptqueue-code-organization-and-job-errors)
 for files changed by these milestones. Put the main class above its
@@ -325,6 +328,56 @@ Verify the message has no job payload. Verify startup finds persisted
 work, an empty check
 does not trigger another, and a submission or retry can wake the
 worker again even if it races with an empty check.
+
+### 4.6. Manage job state through PromptJob
+
+**Status** — In progress. The job-operation tests landed first in
+`2540d18`. The current implementation still returns `PromptJob` from
+the store. Add tests for the revised record boundary, then requalify
+the milestone after implementing it.
+
+Move the job operations in `Jobs` onto `PromptJob` and retire
+`jobs/service.py`. Use `create`, `get`, and `list_jobs` for record
+operations and `claim_next` for the guarded claim. Use instance methods
+to append output, finish, cancel, and retry an existing job. Pass
+`PromptStore` explicitly and keep its
+atomic transitions and attempt fencing intact. Do not add a generic
+`.save()` or store references on job records.
+Build jobs with a normal constructor. Change `PromptStore` to return
+backend-neutral `PromptStoreRecord` values and record pages from SQLite
+and memory. Add the static `PromptJob.from_record(record)` mapper. Use
+it for label-to-code conversion and construction without store I/O or
+scheduling. Have job operations return `PromptJob` objects or pages
+of jobs to the queue and routes, preserving the pagination boundary.
+Local job edits must not change stored state. Keep the SSE feed on the
+committed-record boundary and document the return-type change for
+custom stores.
+
+Move `CheckForWork` next to `PromptAgent.worker` in
+`agents/prompt_agent.py` and remove `PromptJob.check_for_work()`.
+Have the queue send `CheckForWork()` directly. Empty checks still
+leave the worker idle rather than scheduling another wake-up.
+
+Replace the status enum with the `PromptJob.STATUS` label-to-code map.
+Use `-1` for `ERROR` and keep HTTP, SSE, SQLite, and filter cursors
+compatible with the existing labels.
+
+Have `PromptQueue` use those job operations instead of calling the
+store directly for job state. The queue still starts and closes the
+store, validates handler bindings, manages admission and execution,
+and wakes the worker after submit or retry commits. `PromptAgent`
+still runs the claimed job in the same slot, and `CheckForWork` stays
+a payload-free signal. Preserve `JobsDependency` for custom routes,
+HTTP validation and response behavior, SSE, and SQLite compatibility.
+
+Commit acceptance tests first. Cover the record contract and static
+mapper against both stores, including status filters and pagination.
+Verify the queue and routes receive jobs rather than records. Cover
+stale writes after a retry, cancellation racing a
+claim, and waking the worker after a committed write if HTTP disconnects.
+Verify existing custom routes can submit, read, list, cancel, and retry
+through `JobsDependency`. Reuse the queue lifecycle, restart, and SSE
+regressions before qualifying the change.
 
 Review and push the updated `rc.2` branch before merging into `main`. Once the
 candidate is accepted, merge it, update the release version on `main`,

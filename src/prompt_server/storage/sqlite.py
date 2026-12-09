@@ -13,7 +13,7 @@ from typing import Self, TypeVar  # Type the context return and the result of a 
 
 # Implement the shared store contract, records, and transition errors.
 from ..jobs.prompt_job import PromptJob
-from .store import JobError, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
+from .store import JobError, JobFilters, JobOperationError, JobPage, PromptStore, StoreUnavailable
 
 _T = TypeVar("_T")
 _SCHEMA = """
@@ -147,7 +147,7 @@ class SQLitePromptStore(PromptStore):
         if filters.statuses:
             placeholders = ", ".join("?" for _ in filters.statuses)
             clauses.append(f"status IN ({placeholders})")
-            params.extend(sorted(filters.statuses))
+            params.extend(sorted(PromptJob.label_for_status(code) for code in filters.statuses))
         if filters.error_code is not None:
             clauses.append("error_code = ?")
             params.append(filters.error_code)
@@ -211,7 +211,7 @@ class SQLitePromptStore(PromptStore):
                           error_code = ?, error_message = ?, finished_at = ?
                    WHERE id = ? AND status = 'PROCESSING' AND enqueue_sequence = ?""",
                 (
-                    JobStatus.ERROR if error else JobStatus.DONE, response, error.code if error else None,
+                    "ERROR" if error else "DONE", response, error.code if error else None,
                     error.message if error else None, _now(), _sqlite_id(job_id), _sqlite_id(attempt),
                 ),
             ).rowcount == 1
@@ -226,7 +226,7 @@ class SQLitePromptStore(PromptStore):
         """Check that a row is pending and cancel it in one transaction."""
         def cancel(db: sqlite3.Connection) -> PromptJob:
             job = _require(db, job_id)
-            if job.status is not JobStatus.PENDING:
+            if job.status != PromptJob.STATUS["PENDING"]:
                 raise JobOperationError("CANCEL_NOT_ALLOWED", "Only pending jobs can be cancelled.")
             db.execute("UPDATE jobs SET status = 'CANCELLED', finished_at = ? WHERE id = ?", (_now(), job.id))
             return _require(db, job.id)
@@ -237,7 +237,7 @@ class SQLitePromptStore(PromptStore):
         """Reset a failed row and allocate a new queue position without changing its ID."""
         def retry(db: sqlite3.Connection) -> PromptJob:
             job = _require(db, job_id)
-            if job.status is not JobStatus.ERROR:
+            if job.status != PromptJob.STATUS["ERROR"]:
                 raise JobOperationError("RETRY_NOT_ALLOWED", "Only failed jobs can be retried.")
             db.execute(
                 """UPDATE jobs SET status = 'PENDING', response = '', error_code = NULL,
@@ -359,7 +359,7 @@ def _next_sequence(db: sqlite3.Connection) -> int:
 
 def _job(row: sqlite3.Row) -> PromptJob:
     return PromptJob(
-        id=row["id"], prompt=row["prompt"], agent=row["agent"], status=JobStatus(row["status"]),
+        id=row["id"], prompt=row["prompt"], agent=row["agent"], status=PromptJob.STATUS[row["status"]],
         response=row["response"],
         error=JobError(row["error_code"], row["error_message"]) if row["error_code"] is not None else None,
         created_at=datetime.fromisoformat(row["created_at"]),

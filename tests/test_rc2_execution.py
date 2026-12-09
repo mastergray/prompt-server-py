@@ -93,7 +93,7 @@ async def test_prompt_agent_consumes_the_wake_up_directly_and_tolerates_duplicat
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Observe typed work delivery and replay it without duplicating a job."""
-    from prompt_server.jobs.prompt_job import PromptJob
+    from prompt_server.queue.agents.prompt_agent import CheckForWork
     registered: list[tuple[AgentProc, str]] = []
     delivered: list[HiveQueueWorkerContext] = []
     claims: list[tuple[int, str | None]] = []
@@ -153,7 +153,7 @@ async def test_prompt_agent_consumes_the_wake_up_directly_and_tolerates_duplicat
         assert proc.pending_count == 0
         assert proc.concurrent and proc.concurrency == 1
         assert not claims and not runner.calls
-        assert [ctx.task.data for ctx in delivered] == [PromptJob.check_for_work()]
+        assert [ctx.task.data for ctx in delivered] == [CheckForWork()]
         idle.clear()
         before = len(delivered)
 
@@ -162,7 +162,7 @@ async def test_prompt_agent_consumes_the_wake_up_directly_and_tolerates_duplicat
         assert len(delivered) == before + 1
         task = delivered[-1].task
         assert task.to == actor_id
-        assert task.data == PromptJob.check_for_work()
+        assert task.data == CheckForWork()
         assert claims == [(saved["id"], actor_id)]
 
         # Inject redundant real messages while the single invocation owns the slot.

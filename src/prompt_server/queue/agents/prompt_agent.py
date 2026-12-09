@@ -2,13 +2,14 @@
 
 import logging  # Diagnose unexpected wake-up messages without leaking their contents.
 from collections.abc import Awaitable, Callable  # Type the owning queue's attempt callbacks.
+from dataclasses import dataclass  # Define the payload-free signal this worker handles.
 from functools import partial  # Bind those callbacks without shared environment state.
 from typing import ClassVar  # Keep identity and diagnostics shared without storing execution state.
 
 # Register the agent and use its native runner and output types inside the worker.
 from agent_proc import AgentContext, AgentProc, LLMRunnerOutputEvent, LLMRunnerRunConfig, LLMRunnerStreamEvent
 
-from ...jobs.prompt_job import CheckForWork, PromptJob  # Identify wake-ups and claim stored prompts.
+from ...jobs.prompt_job import PromptJob  # Type the stored job received from a claim.
 from ..prompt_output import OutputSink, PromptOutputEvent  # Forward raw chunks into the current attempt.
 
 RunPrompt = Callable[[OutputSink], Awaitable[str]]
@@ -83,3 +84,8 @@ class PromptAgent:
         finally:
             context.done()
             slot_released()
+
+
+@dataclass(frozen=True, slots=True)
+class CheckForWork:
+    """Ask the prompt agent to check for a pending job without supplying one."""

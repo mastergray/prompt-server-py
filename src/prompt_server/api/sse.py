@@ -13,13 +13,12 @@ from starlette.responses import StreamingResponse  # Send frames without assembl
 from starlette.types import Receive, Scope, Send  # Release subscriptions when an ASGI response ends.
 
 from ..jobs.job_error import JobError  # Encode public job errors.
-from ..jobs.prompt_job import JobStatus, PromptJob  # Serialize job snapshots and state changes.
+from ..jobs.prompt_job import PromptJob  # Serialize job snapshots and state changes.
 from ..storage.observed_store import JobChange, ObservedPromptStore  # Subscribe to saved updates by job ID.
 from .routes import serialize_job  # Use the same snapshot as ordinary HTTP reads.
 
 SUBSCRIBER_CAPACITY = 64
 KEEPALIVE_SECONDS = 15.0
-_TERMINAL = frozenset({JobStatus.DONE, JobStatus.ERROR, JobStatus.CANCELLED})
 
 
 class JobEventResponse(StreamingResponse):
@@ -33,7 +32,7 @@ class JobEventResponse(StreamingResponse):
         self, store: ObservedPromptStore, job: PromptJob, listener: asyncio.Queue[JobChange | None] | None,
     ) -> None:
         """Create the HTTP stream from a snapshot and its optional live subscription."""
-        snapshot = Event(job.id, "snapshot", serialize_job(job), terminal=job.status in _TERMINAL)
+        snapshot = Event(job.id, "snapshot", serialize_job(job), terminal=job.status in PromptJob.TERMINAL_STATUSES)
         super().__init__(
             self._frames(snapshot, listener), media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
@@ -107,14 +106,14 @@ def _project(change: JobChange) -> Event:
     return _status(change.job_id, change.status, change.response, change.error)
 
 
-def _status(job_id: int, status: JobStatus, response: str | None, error: JobError | None) -> Event:
+def _status(job_id: int, status: int, response: str | None, error: JobError | None) -> Event:
     """Encode a state transition with only its existing public fields."""
-    payload: dict[str, object] = {"id": job_id, "status": status.value}
-    if status is JobStatus.DONE:
+    payload: dict[str, object] = {"id": job_id, "status": PromptJob.label_for_status(status)}
+    if status == PromptJob.STATUS["DONE"]:
         payload["response"] = response
     elif error is not None:
         payload["error"] = {"code": error.code, "message": error.message}
-    return Event(job_id, "status", payload, terminal=status in _TERMINAL)
+    return Event(job_id, "status", payload, terminal=status in PromptJob.TERMINAL_STATUSES)
 
 
 async def stream_prompt_events(id: int, request: Request) -> StreamingResponse:

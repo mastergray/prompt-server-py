@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
@@ -253,6 +255,19 @@ async def test_cursor_pages_without_duplicates_when_new_jobs_arrive() -> None:
         next_page = await get_page(client, limit=2, cursor=first["next_cursor"])
         assert [job["id"] for job in next_page["items"]] == [older[0]["id"]]
         assert next_page["next_cursor"] is None
+
+
+async def test_status_filter_cursor_keeps_its_label_based_format() -> None:
+    """Numeric job codes must not change how existing filtered cursors decode."""
+    filters = json.dumps([["DONE", "ERROR"], None, None, None], ensure_ascii=True)
+    digest = hashlib.sha256(filters.encode("ascii")).hexdigest()
+    cursor = base64.urlsafe_b64encode(f"1:100:{digest}".encode("ascii")).decode("ascii").rstrip("=")
+    runner = ControlledRunner()
+    async with local_client(make_server(runner)) as client:
+        job = await submit(client, "stable cursor")
+        await until_status(client, job["id"], "DONE")
+        page = success(await client.get("/prompts", params=[("status", "ERROR"), ("status", "DONE"), ("cursor", cursor)]))
+        assert [item["status"] for item in page["items"]] == ["DONE"]
 
 
 async def test_list_default_limit_and_explicit_maximum() -> None:

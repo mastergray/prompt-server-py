@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..jobs.prompt_job import PromptJob
-from ..storage.store import JobFilters, JobOperationError, JobPage, JobStatus, StoreUnavailable
+from ..storage.store import JobFilters, JobOperationError, JobPage, StoreUnavailable
 
 _RFC3339 = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
@@ -37,7 +37,7 @@ _OPERATION_STATUS = {
 
 
 class JobService(Protocol):
-    """Shared job service exposed through FastAPI dependency injection."""
+    """Queue job operations exposed to built-in and custom routes."""
 
     async def submit(self, *, agent: str, prompt: str) -> PromptJob:
         """Queue a job for the named agent and return its initial state."""
@@ -83,7 +83,7 @@ class PublicHTTPError(HTTPException):
 
 
 def get_job_service(request: Request) -> JobService:
-    """Resolve the same lifespan-owned service for built-in and custom routes."""
+    """Resolve the lifespan-owned queue through the public job interface."""
     return request.app.state.jobs
 
 
@@ -204,7 +204,7 @@ async def list_prompts(request: Request, jobs: JobsDependency) -> JobResponse:
 def serialize_job(job: PromptJob, *, metadata_only: bool = False) -> dict[str, object]:
     """Project a stored job to a public detail or list item."""
     fields: dict[str, object] = {
-        "id": job.id, "status": job.status.value, "created_at": job.created_at.isoformat(),
+        "id": job.id, "status": job.status_label, "created_at": job.created_at.isoformat(),
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
         "error": {"code": job.error.code, "message": job.error.message} if job.error else None,
@@ -226,7 +226,7 @@ def _read_query(params: QueryParams) -> tuple[JobFilters, int, int | None]:
         if not _DIGITS.fullmatch(limit_value) or not 1 <= (limit := int(limit_value)) <= 200:
             raise ValueError
         filters = JobFilters(
-            statuses=frozenset(JobStatus(item) for item in params.getlist("status")),
+            statuses=frozenset(PromptJob.STATUS[item] for item in params.getlist("status")),
             error_code=single("error_code"),
             created_from=_timestamp(single("created_from")),
             created_before=_timestamp(single("created_before")),
@@ -236,7 +236,7 @@ def _read_query(params: QueryParams) -> tuple[JobFilters, int, int | None]:
                 raise ValueError
         cursor = single("cursor")
         return filters, limit, _decode_cursor(cursor, filters) if cursor is not None else None
-    except (ValueError, OverflowError, binascii.Error):
+    except (KeyError, ValueError, OverflowError, binascii.Error):
         raise PublicHTTPError(400, "INVALID_QUERY", "The list filters or cursor are invalid.") from None
 
 
@@ -250,7 +250,7 @@ def _timestamp(value: str | None) -> datetime | None:
 
 def _filter_digest(filters: JobFilters) -> str:
     data = json.dumps([
-        sorted(filters.statuses), filters.error_code,
+        sorted(PromptJob.label_for_status(code) for code in filters.statuses), filters.error_code,
         filters.created_from.isoformat() if filters.created_from else None,
         filters.created_before.isoformat() if filters.created_before else None,
     ], ensure_ascii=True)

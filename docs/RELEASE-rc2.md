@@ -31,17 +31,28 @@ registered handler in the same slot.
   drain loop a `read_next()` callback. The server registers the console
   writer as a listener. SSE follows committed job changes by ID without
   depending on the queue buffer. The SSE wire format is unchanged.
-- `PromptQueueOptions` groups the per-attempt chunk limit and worker
-  concurrency without changing server configuration names.
+- `PromptQueueOptions` groups the prompt size and per-attempt chunk
+  limits with worker concurrency without changing server configuration
+  names.
 - `JobError` owns the standard saved failure records. Live shutdown and
   SQLite recovery share the same interruption factory without changing
   the saved code or message.
 - `PromptServer` and `create_server()` accept configured `store=` and
   `runner=` instances. Explicit instances bypass legacy profile
   selection for that dependency.
-- `PromptQueue` opens and closes the store it shares with `Jobs`.
-  Startup recovers abandoned SQLite attempts before dispatch. Shutdown
-  keeps the store available through the last terminal write.
+- `PromptQueue` opens and closes the store and manages state through
+  `PromptJob` operations. The separate `Jobs` implementation is gone.
+  Built-in and custom routes continue to use `JobsDependency`.
+  Startup recovers abandoned SQLite attempts before dispatch, and
+  shutdown keeps the store available through the last terminal write.
+- Python job snapshots use integer status codes from `PromptJob.STATUS`
+  and expose `job.status_label` for the text label. HTTP, SSE, and
+  SQLite still use the same labels. The older `JobStatus.DONE` style
+  import from `storage.store` remains available for code comparisons,
+  but no longer refers to an enum.
+- `PromptJob` instances are mutable local records. A field assignment
+  does not persist anything. Both built-in stores return detached
+  records and apply changes through their guarded operations.
 - `MockStore` is the default in-memory store. A new instance starts
   empty. Reusing an instance across sequential lifespans retains its
   in-process history.
@@ -73,7 +84,7 @@ corresponding package path.
 | `prompt_server.store` | `prompt_server.storage.store` |
 | `prompt_server.worker` or `prompt_server.queue.dispatch` for `PromptQueue` | `prompt_server.queue.prompt_queue` |
 | `prompt_server.OutputEvent` | `prompt_server.PromptOutputEvent` |
-| Internal queue wake-up modules, including `prompt_queue_messages` | `PromptJob.check_for_work()` in `prompt_server.jobs.prompt_job` |
+| Internal queue wake-up modules, including `prompt_queue_messages` | `CheckForWork` in `prompt_server.queue.agents.prompt_agent` |
 
 The installed CLI command is still `prompt-server`. Apps such as
 `rag-db-py` need to update old imports and replace startup factories,

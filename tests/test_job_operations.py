@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import is_dataclass
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -13,12 +14,27 @@ import pytest_asyncio
 
 from prompt_server import JobsDependency
 from prompt_server.jobs.job_error import JobError
-from prompt_server.jobs.prompt_job import JobStatus, PromptJob
+from prompt_server.jobs.prompt_job import PromptJob
 from prompt_server.queue.prompt_queue import PromptQueue
 from prompt_server.storage.mock_store import MockStore
 from prompt_server.storage.sqlite import SQLitePromptStore
 from prompt_server.storage.store import JobFilters, JobOperationError, PromptStore
 from tests.support import AUTH, ControlledRunner, make_server, success, until_status, wait
+
+
+def test_prompt_job_owns_integer_status_codes() -> None:
+    """Keep one code per label and map errors to the negative code."""
+    assert PromptJob.STATUS["ERROR"] == -1
+    assert set(PromptJob.STATUS) == {"PENDING", "PROCESSING", "DONE", "ERROR", "CANCELLED"}
+    assert all(type(code) is int for code in PromptJob.STATUS.values())
+    assert len(set(PromptJob.STATUS.values())) == len(PromptJob.STATUS)
+    for label, code in PromptJob.STATUS.items():
+        assert PromptJob.label_for_status(code) == label
+
+
+def test_prompt_job_is_a_regular_class() -> None:
+    """Only the constructor declares the job's instance fields."""
+    assert not is_dataclass(PromptJob)
 
 
 @pytest_asyncio.fixture(params=[MockStore, SQLitePromptStore], ids=["memory", "sqlite"])
@@ -35,27 +51,27 @@ async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator
 @pytest.mark.asyncio
 async def test_job_operations_preserve_snapshots_and_reject_stale_attempts(store: PromptStore) -> None:
     """Keep the ID across retry but fence output and completion by attempt sequence."""
-    first = await PromptJob.enqueue(store, "  café\n", agent="prompt")
-    second = await PromptJob.enqueue(store, "later", agent="prompt")
-    assert first.status is JobStatus.PENDING
+    first = await PromptJob.create(store, "  café\n", agent="prompt")
+    second = await PromptJob.create(store, "later", agent="prompt")
+    assert first.status == PromptJob.STATUS["PENDING"]
     assert await PromptJob.get(store, first.id) == first
     assert await PromptJob.get(store, second.id + 10) is None
 
     page = await PromptJob.list_jobs(store, filters=JobFilters(), limit=1)
     assert page.items == (second,) and page.next_before_id == second.id
     active = await PromptJob.claim_next(store)
-    assert active is not None and active.id == first.id and active.status is JobStatus.PROCESSING
+    assert active is not None and active.id == first.id and active.status == PromptJob.STATUS["PROCESSING"]
     assert await active.append_output(store, "preview")
-    assert active.response == "" and first.status is JobStatus.PENDING
+    assert active.response == "" and first.status == PromptJob.STATUS["PENDING"]
 
     error = JobError.runner_failed()
     assert await active.finish(store, error=error)
     failed = await PromptJob.get(store, first.id)
-    assert failed is not None and failed.status is JobStatus.ERROR
+    assert failed is not None and failed.status == PromptJob.STATUS["ERROR"]
     assert failed.response == "preview" and failed.error == error
     retried = await failed.retry(store)
     assert retried.id == first.id and retried.enqueue_sequence > second.enqueue_sequence
-    assert retried.status is JobStatus.PENDING and retried.response == ""
+    assert retried.status == PromptJob.STATUS["PENDING"] and retried.response == ""
     next_job = await PromptJob.claim_next(store)
     assert next_job is not None and next_job.id == second.id
     fresh = await PromptJob.claim_next(store)
@@ -66,24 +82,55 @@ async def test_job_operations_preserve_snapshots_and_reject_stale_attempts(store
     assert await fresh.append_output(store, "new preview")
     assert await fresh.finish(store, response="new result")
     done = await PromptJob.get(store, first.id)
-    assert done is not None and done.status is JobStatus.DONE and done.response == "new result"
+    assert done is not None and done.status == PromptJob.STATUS["DONE"] and done.response == "new result"
     assert await PromptJob.claim_next(store) is None
 
 
 @pytest.mark.asyncio
 async def test_job_cancel_and_claim_use_atomic_store_transition(store: PromptStore) -> None:
     """A pending snapshot cannot cancel a job if the agent wins the claim."""
-    pending = await PromptJob.enqueue(store, "race", agent="prompt")
+    pending = await PromptJob.create(store, "race", agent="prompt")
     claim, cancel = await asyncio.gather(
         PromptJob.claim_next(store), pending.cancel(store), return_exceptions=True,
     )
     saved = await PromptJob.get(store, pending.id)
     assert saved is not None
     if claim is None:
-        assert cancel == saved and saved.status is JobStatus.CANCELLED
+        assert cancel == saved and saved.status == PromptJob.STATUS["CANCELLED"]
     else:
-        assert claim == saved and saved.status is JobStatus.PROCESSING
+        assert claim == saved and saved.status == PromptJob.STATUS["PROCESSING"]
         assert isinstance(cancel, JobOperationError) and cancel.code == "CANCEL_NOT_ALLOWED"
+
+
+@pytest.mark.asyncio
+async def test_editing_a_returned_job_does_not_change_the_store(store: PromptStore) -> None:
+    """A mutable job is a local copy, including return values from transitions."""
+    async def check_detached(job: PromptJob) -> None:
+        expected = (job.status, job.prompt, job.response)
+        job.status = 999
+        job.prompt = "local edit"
+        job.response = "not saved"
+        saved = await PromptJob.get(store, job.id)
+        assert saved is not None
+        assert (saved.status, saved.prompt, saved.response) == expected
+
+    created = await PromptJob.create(store, "original", agent="prompt")
+    await check_detached(created)
+    read = await PromptJob.get(store, created.id)
+    assert read is not None
+    await check_detached(read)
+    page = await PromptJob.list_jobs(store, filters=JobFilters(), limit=1)
+    await check_detached(page.items[0])
+
+    claimed = await PromptJob.claim_next(store)
+    assert claimed is not None
+    await check_detached(claimed)
+    assert await claimed.finish(store, error=JobError.runner_failed())
+    failed = await PromptJob.get(store, claimed.id)
+    assert failed is not None
+    retried = await failed.retry(store)
+    await check_detached(retried)
+    await check_detached(await retried.cancel(store))
 
 
 def test_queue_replaces_the_standalone_job_service() -> None:
@@ -116,7 +163,7 @@ async def test_custom_routes_keep_all_job_dependency_operations() -> None:
         else:
             assert action == "retry"
             job = await jobs.retry(job_id)
-        return {"id": job.id, "status": job.status.value}
+        return {"id": job.id, "status": job.status_label}
 
     app = make_server(runner, store_factory=lambda: store).POST("/extension/{action}", extension).build()
     async with app.router.lifespan_context(app), httpx.AsyncClient(
@@ -189,7 +236,7 @@ async def test_http_cancellation_between_committed_write_and_wake(operation: str
             await wait(committed)
             assert job_id is not None and runner.calls == []
             saved = await store.get(job_id)
-            assert saved is not None and saved.status is JobStatus.PENDING
+            assert saved is not None and saved.status == PromptJob.STATUS["PENDING"]
         finally:
             request.cancel()
             release.set()

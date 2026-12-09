@@ -334,5 +334,5 @@ async def test_shutdown_closes_a_pending_job_stream_without_claiming_the_job() -
             await stack.aclose()
             assert await stream.frame() is None
     saved = await store.get(pending)
-    assert saved is not None and saved.status == "PENDING"
+    assert saved is not None and saved.status_label == "PENDING"
     assert runner.calls == ["hold open"]

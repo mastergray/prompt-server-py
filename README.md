@@ -86,10 +86,11 @@ Stderr is console diagnostics only.
 
 ## How jobs run
 
-The HTTP job service writes to `PromptStore` directly. Submit and retry
-return `202` once the store write succeeds. They don't wait for an
-execution slot or a runner result. Read, list, and cancel use the store
-without going through the execution queue.
+HTTP routes call `PromptQueue` through `JobsDependency`. The queue
+manages job state through `PromptJob` operations backed by
+`PromptStore`. Submit and retry return `202` once the store write
+succeeds. They don't wait for an execution slot or a runner result.
+Read, list, and cancel don't schedule work.
 
 `PromptQueue` sends a payload-free `CheckForWork` message to
 `PromptAgent`. The agent claims the oldest pending `PromptJob` from
@@ -223,8 +224,8 @@ concurrency is enabled, keep per-attempt state local to the handler.
 
 ### Bind routes and select the agent
 
-Route handlers use normal FastAPI signatures. `JobsDependency` injects the
-shared job service, so the POST handler saves a job and returns without
+Route handlers use normal FastAPI signatures. `JobsDependency` exposes
+the queue's job operations, so the POST handler saves a job and returns without
 waiting for execution.
 The route chooses the agent by its registered name. Clients don't need to
 supply an agent name. A route like `summary_info` can respond without queuing
@@ -280,13 +281,16 @@ reference it. The server won't substitute a different agent.
 
 ## System components
 
+See the [coding guide](doc/code-gudie.md) for reusable Python style
+and package organization conventions.
+
 | Package | What it owns |
 | --- | --- |
 | [`server/`](src/prompt_server/server) | `PromptServer`, startup configuration, and the CLI. It wires the other components together. Bind agents and routes here, then call `.build()` for an ASGI app or `.launch()` to start the server. |
-| [`jobs/`](src/prompt_server/jobs) | `PromptJob`, the `CheckForWork` message, and the job operations exposed to routes. It validates submissions and requests a job check after a submit or retry commits. |
+| [`jobs/`](src/prompt_server/jobs) | `PromptJob` snapshots, job state operations, and job errors. |
 | [`storage/`](src/prompt_server/storage) | Atomic state transitions, the FIFO backlog, and observation of committed changes. Memory and SQLite implement the same `PromptStore` contract. |
-| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns attempts and dispatches claimed jobs. `PromptAgent` receives wake-ups and processes built-in prompts, `PromptQueueOptions` holds queue limits, and `PromptOutput` buffers unsaved chunks per attempt. |
-| [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use the jobs service rather than calling the runner. |
+| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns job admission, wake-ups, and attempts. `PromptAgent` receives `CheckForWork` and processes built-in prompts, `PromptQueueOptions` holds queue limits, and `PromptOutput` buffers unsaved chunks per attempt. |
+| [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use queue job operations rather than calling the runner. |
 
 The package root contains only public exports. Use
 `from prompt_server import PromptServer` to compose a server. If an extension

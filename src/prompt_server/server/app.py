@@ -22,7 +22,6 @@ from ..api.routes import (
     retry_prompt,
     submit_prompt,
 )
-from ..jobs.service import Jobs  # Wire HTTP job operations to storage and the queue.
 from ..queue.agents import Agent, register_handler  # Share handler registration rules with the queue.
 from ..queue.prompt_output import ConsoleSink, print_output  # Type and supply the console callback.
 from ..queue.prompt_queue import PromptQueue  # Own dispatch and the store lifecycle.
@@ -148,21 +147,20 @@ class PromptServer:
                 store, runner, options=PromptQueueOptions(
                     runner_output_capacity=self._output_buffer_capacity,
                     max_concurrent_jobs=settings.max_concurrent_jobs,
+                    max_prompt_bytes=settings.max_prompt_bytes,
                 ),
             )
             for name, handler in handlers:
                 queue.agent(name, handler)
             queue.listen_to_output(self._console_sink)
-            jobs = Jobs(store, queue.is_agent_registered, queue.check_for_jobs, settings.max_prompt_bytes)
             await queue.start()
             # Do not publish HTTP dependencies until the queue can use the store.
             app.state.observed_store = store
-            app.state.jobs = jobs
+            app.state.jobs = queue
             app.state.bearer_token = token
             try:
                 yield
             finally:
-                jobs.stop_accepting()
                 app.state.bearer_token = None
                 try:
                     # The queue closes the shared store and its feed after the final writes.

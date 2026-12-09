@@ -6,10 +6,10 @@ from __future__ import annotations
 import asyncio  # Coordinate commits and bound the work queued for each subscriber.
 from collections.abc import Awaitable, Callable  # Type write operations and their projections.
 from dataclasses import dataclass  # Carry only the data that changed on a job.
-from typing import ClassVar, TypeVar  # Type fixed terminal states and generic commit results.
+from typing import TypeVar  # Type generic commit results.
 
 from ..jobs.job_error import JobError  # Publish the public failure record.
-from ..jobs.prompt_job import JobStatus, PromptJob  # Describe snapshots and transitions.
+from ..jobs.prompt_job import PromptJob  # Describe snapshots and transitions.
 from .store import JobFilters, JobOperationError, JobPage, PromptStore, StoreUnavailable  # Adapt the store contract.
 
 _T = TypeVar("_T")
@@ -17,12 +17,6 @@ _T = TypeVar("_T")
 
 class ObservedPromptStore:
     """Share one commit and subscription boundary around an authoritative store."""
-
-    ################
-    # Class Fields #
-    ################
-
-    _TERMINAL: ClassVar[frozenset[JobStatus]] = frozenset({JobStatus.DONE, JobStatus.ERROR, JobStatus.CANCELLED})
 
     ###############
     # Constructor #
@@ -96,7 +90,7 @@ class ObservedPromptStore:
         return await self._commit(
             lambda: self._store.finish(job_id, attempt, response=response, error=error),
             lambda saved: JobChange(
-                job_id, status=JobStatus.ERROR if error is not None else JobStatus.DONE,
+                job_id, status=PromptJob.STATUS["ERROR"] if error is not None else PromptJob.STATUS["DONE"],
                 response=response, error=error,
             ) if saved else None,
         )
@@ -117,7 +111,7 @@ class ObservedPromptStore:
             job = await self._store.get(job_id)
             if job is None:
                 raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
-            if job.status in self._TERMINAL:
+            if job.status in PromptJob.TERMINAL_STATUSES:
                 return job, None
             listener: asyncio.Queue[JobChange | None] = asyncio.Queue(maxsize=self._subscriber_capacity)
             self._subscribers.setdefault(job_id, set()).add(listener)
@@ -170,7 +164,7 @@ class ObservedPromptStore:
                 self._end(listener)
                 self.unsubscribe(change.job_id, listener)
             else:
-                if change.status in self._TERMINAL:
+                if change.status in PromptJob.TERMINAL_STATUSES:
                     # A retry is a new attempt, not part of this terminal stream.
                     self.unsubscribe(change.job_id, listener)
 
@@ -204,6 +198,6 @@ class JobChange:
     chunk: str | None = None
 
     # Carry state and any terminal result for a status update:
-    status: JobStatus | None = None
+    status: int | None = None
     response: str | None = None
     error: JobError | None = None

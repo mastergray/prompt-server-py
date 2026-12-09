@@ -77,7 +77,7 @@ class Compose:
             "async def inspect():\n"
             "    async with SQLitePromptStore(Path(sys.argv[1])) as store:\n"
             "        job = await store.get(int(sys.argv[2]))\n"
-            "        print(job.status)\n"
+            "        print(job.status_label)\n"
             "asyncio.run(inspect())\n"
         )
         return self.call(

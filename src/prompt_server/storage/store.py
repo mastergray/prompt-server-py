@@ -3,16 +3,18 @@
 # Let job factories annotate their own return type.
 from __future__ import annotations
 
-from dataclasses import dataclass, field  # Define immutable job and filter records.
+from dataclasses import dataclass, field  # Define filter and result-page records.
 from datetime import datetime  # Type stored timestamps and date filters.
+from types import SimpleNamespace  # Preserve attribute lookup for the legacy status import.
 from typing import Protocol  # Allow stores to implement the interface structurally.
 
 # Retain the existing storage imports for integrations using the old module.
 from ..jobs.job_error import JobError as JobError
-from ..jobs.prompt_job import JobStatus as JobStatus
 from ..jobs.prompt_job import PromptJob
 
 Job = PromptJob
+# Older Python integrations can still look up codes as JobStatus.DONE, etc.
+JobStatus = SimpleNamespace(**PromptJob.STATUS)
 
 
 class StoreUnavailable(RuntimeError):
@@ -32,7 +34,7 @@ class JobOperationError(ValueError):
 class JobFilters:
     """Optional status, error-code, and creation-time constraints on job lists."""
 
-    statuses: frozenset[JobStatus] = field(default_factory=frozenset)
+    statuses: frozenset[int] = field(default_factory=frozenset)
     error_code: str | None = None
     created_from: datetime | None = None
     created_before: datetime | None = None
@@ -50,7 +52,8 @@ class PromptStore(Protocol):
     """Own atomic job transitions without depending on HTTP or runners.
 
     A retry keeps the public ID, assigns a new FIFO position, and invalidates
-    output and finish writes made with the old attempt sequence.
+    output and finish writes made with the old attempt sequence. Return
+    detached job snapshots so local edits cannot change stored state.
     """
 
     async def start(self) -> None:
