@@ -20,7 +20,8 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ..storage.store import Job, JobFilters, JobOperationError, JobPage, JobStatus, StoreUnavailable
+from ..jobs.prompt_job import PromptJob
+from ..storage.store import JobFilters, JobOperationError, JobPage, JobStatus, StoreUnavailable
 
 _RFC3339 = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
@@ -38,11 +39,11 @@ _OPERATION_STATUS = {
 class JobService(Protocol):
     """Shared job service exposed through FastAPI dependency injection."""
 
-    async def submit(self, *, agent: str, prompt: str) -> Job:
+    async def submit(self, *, agent: str, prompt: str) -> PromptJob:
         """Queue a job for the named agent and return its initial state."""
         ...
 
-    async def read(self, job_id: int) -> Job:
+    async def read(self, job_id: int) -> PromptJob:
         """Return the current state of an existing job."""
         ...
 
@@ -50,11 +51,11 @@ class JobService(Protocol):
         """Return one filtered page of jobs, newest first."""
         ...
 
-    async def cancel(self, job_id: int) -> Job:
+    async def cancel(self, job_id: int) -> PromptJob:
         """Cancel a pending job before its agent starts."""
         ...
 
-    async def retry(self, job_id: int) -> Job:
+    async def retry(self, job_id: int) -> PromptJob:
         """Requeue a failed job under its original ID."""
         ...
 
@@ -200,7 +201,7 @@ async def list_prompts(request: Request, jobs: JobsDependency) -> JobResponse:
     })
 
 
-def serialize_job(job: Job, *, metadata_only: bool = False) -> dict[str, object]:
+def serialize_job(job: PromptJob, *, metadata_only: bool = False) -> dict[str, object]:
     """Project a stored job to a public detail or list item."""
     fields: dict[str, object] = {
         "id": job.id, "status": job.status.value, "created_at": job.created_at.isoformat(),

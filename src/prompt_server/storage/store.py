@@ -5,18 +5,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field  # Define immutable job and filter records.
 from datetime import datetime  # Type stored timestamps and date filters.
-from enum import StrEnum  # Preserve job status strings across storage and HTTP.
 from typing import Protocol  # Allow stores to implement the interface structurally.
 
+# Retain the existing storage imports for integrations using the old module.
+from ..jobs.job_error import JobError as JobError
+from ..jobs.prompt_job import JobStatus as JobStatus
+from ..jobs.prompt_job import PromptJob
 
-class JobStatus(StrEnum):
-    """The states a job can occupy from submission to a terminal outcome."""
-
-    PENDING = "PENDING"
-    PROCESSING = "PROCESSING"
-    DONE = "DONE"
-    ERROR = "ERROR"
-    CANCELLED = "CANCELLED"
+Job = PromptJob
 
 
 class StoreUnavailable(RuntimeError):
@@ -33,59 +29,6 @@ class JobOperationError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class JobError:
-    """A public failure record saved on a job, not an exception."""
-
-    code: str
-    message: str
-
-    ##################
-    # Static Methods #
-    ##################
-
-    @staticmethod
-    def interrupted() -> JobError:
-        """Describe an attempt stopped by shutdown or found abandoned at startup."""
-        return JobError("PROMPT_INTERRUPTED", "The job was interrupted.")
-
-    @staticmethod
-    def runner_failed() -> JobError:
-        """Report an unsuccessful attempt without exposing private diagnostics."""
-        return JobError("RUNNER_FAILED", "The runner failed.")
-
-    @staticmethod
-    def output_overflow() -> JobError:
-        """Report a full output buffer with the existing runner failure code."""
-        return JobError("RUNNER_FAILED", "The runner output buffer filled up.")
-
-    @staticmethod
-    def output_store_failed() -> JobError:
-        """Report that a chunk could not be saved to the job's preview."""
-        return JobError("STORE_FAILED", "The server could not save runner output.")
-
-    @staticmethod
-    def agent_not_registered() -> JobError:
-        """Report that an attempt's stored agent has no registered handler."""
-        return JobError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
-
-
-@dataclass(frozen=True, slots=True)
-class Job:
-    """An immutable snapshot, with a stable job ID and a per-attempt sequence."""
-
-    id: int
-    prompt: str
-    agent: str
-    status: JobStatus
-    response: str
-    error: JobError | None
-    created_at: datetime
-    started_at: datetime | None
-    finished_at: datetime | None
-    enqueue_sequence: int
-
-
-@dataclass(frozen=True, slots=True)
 class JobFilters:
     """Optional status, error-code, and creation-time constraints on job lists."""
 
@@ -99,7 +42,7 @@ class JobFilters:
 class JobPage:
     """An ordered page of snapshots and the ID boundary for the next read."""
 
-    items: tuple[Job, ...]
+    items: tuple[PromptJob, ...]
     next_before_id: int | None
 
 
@@ -118,11 +61,11 @@ class PromptStore(Protocol):
         """Release active resources, allowing a later sequential startup."""
         ...
 
-    async def create(self, prompt: str, *, agent: str) -> Job:
+    async def create(self, prompt: str, *, agent: str) -> PromptJob:
         """Persist a new pending job with its prompt and assigned agent."""
         ...
 
-    async def get(self, job_id: int) -> Job | None:
+    async def get(self, job_id: int) -> PromptJob | None:
         """Read a job snapshot, or return None when the ID is absent."""
         ...
 
@@ -132,7 +75,7 @@ class PromptStore(Protocol):
         """Read one page of matching jobs below an optional exclusive ID boundary."""
         ...
 
-    async def claim_next(self) -> Job | None:
+    async def claim_next(self) -> PromptJob | None:
         """Atomically move the oldest pending job into processing."""
         ...
 
@@ -151,10 +94,10 @@ class PromptStore(Protocol):
         """Save a terminal result or error for the specified active attempt."""
         ...
 
-    async def cancel_pending(self, job_id: int) -> Job:
+    async def cancel_pending(self, job_id: int) -> PromptJob:
         """Mark a job cancelled only if it has not been claimed."""
         ...
 
-    async def retry_failed(self, job_id: int) -> Job:
+    async def retry_failed(self, job_id: int) -> PromptJob:
         """Return a failed job to the tail of the queue with a fresh attempt sequence."""
         ...

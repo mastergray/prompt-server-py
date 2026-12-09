@@ -1,34 +1,24 @@
 """Claim stored jobs and hold their Agent Proc slot through the final write."""
 
-# Let the queue refer to its private attempt result type declared below it.
+# Resolve annotations lazily while wiring the queue and runner modules.
 from __future__ import annotations
 
 import asyncio  # Coordinate attempt tasks, output draining, and shutdown.
 import logging  # Record operator diagnostics under this module's name.
-import sys  # Supply the interpreter path for the dispatch-only runner binding.
-from collections.abc import Awaitable, Callable, Mapping  # Type the async drain callback and handler registry.
-from dataclasses import dataclass  # Define the immutable attempt result.
-from typing import ClassVar  # Mark configuration and diagnostics shared by all queue instances.
+from collections.abc import Awaitable, Callable, Mapping  # Type the output drain and registered handlers.
+from functools import partial  # Bind the prompt agent entry point to this queue's execution callbacks.
+from typing import ClassVar  # Mark queue constants shared by all instances.
 
-# This context is only for reading CheckForJobs and releasing the worker slot.
-from agent_proc import AgentContext as DispatchContext
-from agent_proc import AgentProc, AgentProcConfig  # Own and configure the single check worker.
+from agent_proc import AgentProc, AgentProcConfig  # Configure the single scheduling worker.
 
-# Agent Proc requires a runner binding even for a worker that only dispatches.
-# These types implement that binding. Job handlers use the shared Runner below.
-from agent_proc import LLMRunner, LLMRunnerConfig, LLMRunnerResult, LLMRunnerRunConfig
-
-# Coordinate store commits and turn status, output, and outcomes into job events.
-from ..api.sse import Event, JobEvents, outcome_event, status_event
+from ..jobs.job_error import JobError  # Construct the public error saved on failed jobs.
+from ..jobs.prompt_job import JobStatus, PromptJob  # Read attempt snapshots and create typed wake-ups.
 from ..server.config import ConfigurationError  # Reject unresolved pending handlers at startup.
-
-# Read and update claimed jobs, build saved failure records, and handle unavailable storage.
-from ..storage.store import Job, JobError, JobFilters, JobStatus, PromptStore, StoreUnavailable
+from ..storage.store import JobFilters, PromptStore, StoreUnavailable  # Own claims and writes through the store.
 from .agents import Agent  # Type the named handler invoked for a stored job.
-
-# Buffer streamed chunks, read them in order, and forward diagnostics to the console.
-from .prompt_output import ConsoleSink, PromptOutput, PromptOutputEvent
-from .prompt_queue_messages import CheckForJobs  # Ask the worker to check storage for a job.
+from .agents.prompt_agent import receive_prompt_work  # Receive wake-ups without a runner binding.
+from .prompt_output import OutputListener, PromptOutput, PromptOutputEvent  # Buffer and deliver raw output.
+from .prompt_queue_options import PromptQueueOptions  # Apply independent chunk and concurrency limits.
 from .runner.prompt_runner import Runner  # Type the shared runner supplied to job handlers.
 
 
@@ -41,15 +31,15 @@ class PromptQueue:
 
     _logger: ClassVar[logging.Logger] = logging.getLogger(__name__)
     _STORE_RETRY_SECONDS: ClassVar[float] = 0.1
-    _JOB_CHECK_WORKER: ClassVar[str] = "check-for-jobs"
+    _PROMPT_AGENT: ClassVar[str] = "prompt_agent"
 
     ###############
     # Constructor #
     ###############
 
     def __init__(
-        self, store: PromptStore, runner: Runner, agents: Mapping[str, Agent], console: ConsoleSink, capacity: int,
-        events: JobEvents, *, max_concurrent_jobs: int = 1,
+        self, store: PromptStore, runner: Runner, agents: Mapping[str, Agent],
+        *, options: PromptQueueOptions | None = None,
     ) -> None:
         """Bind the actor and initialize lifecycle and storage guards."""
 
@@ -62,14 +52,12 @@ class PromptQueue:
         # Resolve stored agent names for startup validation and job dispatch:
         self._agents = agents
 
-        # Forward runner output to the console, including stderr that isn't saved:
-        self._console = console
+        # Set both attempt limits and hold optional operator-facing output listeners:
+        self._options = options if options is not None else PromptQueueOptions()
+        self._output_listeners: list[OutputListener] = []
 
-        # Bound the number of buffered output chunks for each attempt:
-        self._capacity = capacity
-
-        # Publish job events only after their corresponding store writes succeed:
-        self._events = events
+        # Order claims against terminal writes so failed results block subsequent starts:
+        self._transition = asyncio.Lock()
 
         # Close the store only if startup successfully acquired it:
         self._store_started = False
@@ -89,18 +77,21 @@ class PromptQueue:
         self._settled = asyncio.Event()
         self._settled.set()
 
-        # Agent Proc schedules CheckForJobs messages, not stored job payloads:
+        # Bind the prompt agent's queue entry point without registering a dummy runner:
         self._queue = AgentProc(AgentProcConfig(
-            concurrent=True, concurrency=max_concurrent_jobs, on_halt=self._on_halt,
+            concurrent=True, concurrency=self._options.max_concurrent_jobs, on_halt=self._on_halt,
         ))
-        runner_id = "dispatch-only"
-        self._queue.runner(runner_id, _DispatchOnlyRunner()).agent(
-            self._JOB_CHECK_WORKER, runner_id, self._handle_check_for_jobs,
-        )
+        self._queue.worker(self._PROMPT_AGENT, partial(
+            receive_prompt_work, run_next=self._run_next, slot_released=self._slot_released,
+        ))
 
     ###########################
     # Public Instance Methods #
     ###########################
+
+    def listen_to_output(self, listener: OutputListener) -> None:
+        """Register an operator-facing listener without exposing the attempt buffer."""
+        self._output_listeners.append(listener)
 
     async def start(self) -> None:
         """Open the shared store and validate pending work before dispatch."""
@@ -108,7 +99,7 @@ class PromptQueue:
         self._store_started = True
         try:
             await self._validate_pending_agents()
-            await self._queue.start(self._JOB_CHECK_WORKER, CheckForJobs())
+            await self._queue.start(self._PROMPT_AGENT, PromptJob.check_for_work())
         except BaseException:
             await self.stop(grace_ms=0)
             raise
@@ -131,7 +122,7 @@ class PromptQueue:
         # A running check and a queued check are distinct. A submit after
         # the worker sees an empty snapshot must be able to queue a new check.
         if not self._queue.pending_count:
-            self._queue.send(self._JOB_CHECK_WORKER, CheckForJobs())
+            self._queue.send(self._PROMPT_AGENT, PromptJob.check_for_work())
 
     ############################
     # Private Instance Methods #
@@ -177,65 +168,58 @@ class PromptQueue:
             self._interrupt.set()
             self._logger.error("The execution actor halted unexpectedly (%s).", type(cause).__name__)
 
-    async def _handle_check_for_jobs(self, ctx: DispatchContext) -> None:
-        """Handle one check and dispatch the claimed job in the same slot."""
+    async def _run_next(self) -> None:
+        """Claim and run at most one stored prompt in the current worker slot."""
         self._settled.clear()
         try:
-            if not isinstance(ctx.task.data, CheckForJobs):
-                self._logger.error(
-                    "The job check worker received an unexpected message (%s).", type(ctx.task.data).__name__,
-                )
-                return
-            try:
-                job = await self._events.commit(self._claim_next, status_event)
-            except StoreUnavailable:
-                if not self._claim_failed:
-                    self._logger.error("The store is unavailable. Job claiming is paused.")
-                self._claim_failed = True
-                await self._wait_for_store()
-                self.dispatch_check_for_jobs()
-                return
-            self._claim_failed = False
-            if job is None:
-                return
-            # A successful claim hints that other work may also be present.
-            # Let spare slots check without waiting for this runner to finish.
-            if self._queue.in_flight < self._queue.concurrency:
-                self.dispatch_check_for_jobs()
-            await self._dispatch_job(job)
+            job = await self._claim_next()
+        except StoreUnavailable:
+            if not self._claim_failed:
+                self._logger.error("The store is unavailable. Job claiming is paused.")
+            self._claim_failed = True
+            await self._wait_for_store()
             self.dispatch_check_for_jobs()
-        finally:
-            ctx.done()
-            if not self._queue.in_flight:
-                self._settled.set()
+            return
+        self._claim_failed = False
+        if job is None:
+            return
+        # Spare slots can check for more work without waiting for this runner.
+        if self._queue.in_flight < self._queue.concurrency:
+            self.dispatch_check_for_jobs()
+        await self._dispatch_job(job)
+        self.dispatch_check_for_jobs()
 
-    async def _claim_next(self) -> Job | None:
-        """Check shutdown and storage gates before asking the store to claim a job."""
-        # Another attempt can fail its terminal write while this claim waits
-        # for the commit boundary. Recheck both gates before touching the store.
-        if self._stop.is_set() or self._terminal_blockers:
-            return None
-        return await self._store.claim_next()
+    def _slot_released(self) -> None:
+        """Wake shutdown when the prompt agent releases the last slot."""
+        if not self._queue.in_flight:
+            self._settled.set()
+
+    async def _claim_next(self) -> PromptJob | None:
+        """Recheck both gates after waiting for any terminal write to settle."""
+        async with self._transition:
+            if self._stop.is_set() or self._terminal_blockers:
+                return None
+            return await self._store.claim_next()
 
     # Attempt execution and output
 
-    async def _dispatch_job(self, job: Job) -> None:
+    async def _dispatch_job(self, job: PromptJob) -> None:
         """Deliver a claimed job to its registered handler without another queue hop."""
         agent = self._agents.get(job.agent)
         if self._stop.is_set():
-            outcome = _Outcome(error=JobError.interrupted())
+            result = JobError.interrupted()
         elif agent is None:
             self._logger.error("Job %d references unregistered agent %r.", job.id, job.agent)
-            outcome = _Outcome(error=JobError.agent_not_registered())
+            result = JobError.agent_not_registered()
         else:
-            outcome = await self._attempt(job, agent)
-        await self._finish(job, outcome)
+            result = await self._run_prompt(job, agent)
+        await self._finish(job, result)
 
-    async def _attempt(self, job: Job, agent: Agent) -> _Outcome:
+    async def _run_prompt(self, job: PromptJob, agent: Agent) -> str | JobError:
         """Supervise one runner and its output consumer through cleanup."""
         # The runner callback cannot await. A separate consumer drains its
         # queue, while the attempt owns cancellation and waits for cleanup.
-        output = PromptOutput(self._capacity)
+        output = PromptOutput(self._options.runner_output_capacity)
         producer = asyncio.create_task(self._invoke_agent(job, agent, output))
         consumer = asyncio.create_task(self._persist_output(job, output.read_next))
         overflow = asyncio.create_task(output.wait_for_overflow())
@@ -256,62 +240,59 @@ class PromptQueue:
                 await consumer
             except StoreUnavailable:
                 self._logger.error("The store could not save output for job %d.", job.id)
-                return _Outcome(error=JobError.output_store_failed())
+                return JobError.output_store_failed()
             except Exception:
                 self._logger.error("The output consumer failed for job %d.", job.id)
-                return _Outcome(error=JobError.runner_failed())
+                return JobError.runner_failed()
             if output.overflowed:
                 self._logger.error("The runner output buffer filled up for job %d.", job.id)
-                return _Outcome(error=JobError.output_overflow())
+                return JobError.output_overflow()
             if interrupted or isinstance(produced, asyncio.CancelledError):
-                return _Outcome(error=JobError.interrupted())
+                return JobError.interrupted()
             if not isinstance(produced, str):
-                return _Outcome(error=JobError.runner_failed())
-            return _Outcome(response=produced)
+                return JobError.runner_failed()
+            return produced
         finally:
             for task in (producer, consumer, overflow, interrupt):
                 if not task.done():
                     task.cancel()
             await asyncio.gather(producer, consumer, overflow, interrupt, return_exceptions=True)
 
-    async def _invoke_agent(self, job: Job, agent: Agent, output: PromptOutput) -> str:
+    async def _invoke_agent(self, job: PromptJob, agent: Agent, output: PromptOutput) -> str:
         """Run the agent and close its output buffer when it exits."""
+        def on_prompt_output(event: PromptOutputEvent) -> None:
+            """Hand the raw chunk to this attempt's private buffer."""
+            output.emit(event)
+
         try:
             if self._stop.is_set():
                 raise asyncio.CancelledError
-            return await agent(job.prompt, runner=self._runner, emit=output.emit)
+            return await agent(job.prompt, runner=self._runner, emit=on_prompt_output)
         finally:
             output.close()
 
     async def _persist_output(
-        self, job: Job, read_next: Callable[[], Awaitable[PromptOutputEvent | None]],
+        self, job: PromptJob, read_next: Callable[[], Awaitable[PromptOutputEvent | None]],
     ) -> None:
         """Drain raw events, saving stdout before publishing or printing it."""
         while (event := await read_next()) is not None:
             if event.stream == "stdout":
                 # Persist before SSE or console delivery. Stderr goes
                 # only to the console and never enters the job preview.
-                saved = await self._events.commit(
-                    lambda: self._store.append_response(job.id, job.enqueue_sequence, event.chunk),
-                    lambda written: Event(job.id, "output", {
-                        "id": job.id, "stream": event.stream, "chunk": event.chunk,
-                    }) if written else None,
-                )
+                saved = await self._store.append_response(job.id, job.enqueue_sequence, event.chunk)
                 if not saved:
                     raise StoreUnavailable("The attempt could not save its output.")
-            await self._console(job.id, event)
+            for listener in tuple(self._output_listeners):
+                await listener(job.id, event)
 
     # Terminal persistence and store retries
 
-    async def _finish(self, job: Job, outcome: _Outcome) -> None:
+    async def _finish(self, job: PromptJob, result: str | JobError) -> None:
         """Save the outcome, retrying the write rather than rerunning the job."""
         reported = False
         while True:
             try:
-                saved = await self._events.commit(
-                    lambda: self._save_terminal(job, outcome),
-                    lambda written: outcome_event(job.id, outcome.response, outcome.error) if written else None,
-                )
+                saved = await self._save_terminal(job, result)
             except StoreUnavailable:
                 if not reported:
                     self._logger.error(
@@ -330,23 +311,22 @@ class PromptQueue:
                     await self._stop.wait()
                 return
 
-    async def _save_terminal(self, job: Job, outcome: _Outcome) -> bool:
+    async def _save_terminal(self, job: PromptJob, result: str | JobError) -> bool:
         """Attempt the terminal write and update the barrier on new claims."""
-        # Update the claim barrier inside the same commit boundary. A claim
-        # already waiting there must see a failed terminal write before it runs.
+        response = result if isinstance(result, str) else None
+        error = result if isinstance(result, JobError) else None
         key = (job.id, job.enqueue_sequence)
-        try:
-            saved = await self._store.finish(
-                job.id, job.enqueue_sequence, response=outcome.response, error=outcome.error,
-            )
-        except StoreUnavailable:
-            self._terminal_blockers.add(key)
-            raise
-        if saved:
-            self._terminal_blockers.discard(key)
-        else:
-            self._terminal_blockers.add(key)
-        return saved
+        async with self._transition:
+            try:
+                saved = await self._store.finish(job.id, job.enqueue_sequence, response=response, error=error)
+            except StoreUnavailable:
+                self._terminal_blockers.add(key)
+                raise
+            if saved:
+                self._terminal_blockers.discard(key)
+            else:
+                self._terminal_blockers.add(key)
+            return saved
 
     async def _wait_for_store(self) -> None:
         """Delay the next storage attempt unless shutdown starts first."""
@@ -354,31 +334,3 @@ class PromptQueue:
             await asyncio.wait_for(self._stop.wait(), self._STORE_RETRY_SECONDS)
         except TimeoutError:
             pass
-
-
-@dataclass(frozen=True, slots=True)
-class _Outcome:
-    """The final response or public error to persist for an attempt."""
-
-    response: str | None = None
-    error: JobError | None = None
-
-
-class _DispatchOnlyRunner(LLMRunner):
-    """Satisfy Agent Proc's runner binding for a worker that only dispatches."""
-
-    ###############
-    # Constructor #
-    ###############
-
-    def __init__(self) -> None:
-        """Initialize the binding used by the internal execution actor only."""
-        super().__init__(LLMRunnerConfig(command=sys.executable))
-
-    ###########################
-    # Public Instance Methods #
-    ###########################
-
-    async def run(self, prompt: str, config: LLMRunnerRunConfig | None = None) -> LLMRunnerResult:
-        """Reject direct model invocation because the stored job selects its agent."""
-        raise RuntimeError("Execution must use the stored job's registered agent.")

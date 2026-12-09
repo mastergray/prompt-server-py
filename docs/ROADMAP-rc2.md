@@ -210,9 +210,11 @@ proposing a release.
 
 ### 4.4. PromptJob lifecycle and output observation
 
-**Status** — Planned. This is part of RC.2. Milestone 4.3 records
-qualification before this refactor. Recheck the affected contracts
-before proposing RC.2 for release.
+**Status** — Complete for local review. Acceptance tests landed in
+`e10eadb` before implementation. All 211 Prompt Server tests passed,
+including the Docker restart scenarios and the live Claude Sonnet and
+Codex checks. All 210 downstream offline RAG DB tests passed against
+this source in a temporary copy.
 
 Refactor the existing `Job` record into `PromptJob`, the saved state
 from HTTP submission to final response or error. Define `PromptJob`

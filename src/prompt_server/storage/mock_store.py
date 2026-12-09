@@ -10,7 +10,8 @@ from datetime import UTC, datetime  # Timestamp transitions in UTC.
 from itertools import count  # Assign job IDs and independent attempt sequences.
 
 # Apply the same storage contract, job records, and transition errors as SQLite.
-from .store import Job, JobError, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore
+from ..jobs.prompt_job import PromptJob
+from .store import JobError, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore
 
 
 class MockStore(PromptStore):
@@ -24,7 +25,7 @@ class MockStore(PromptStore):
         """Initialize empty history, a FIFO queue, and their shared lock."""
         self._started = False
         self._lock = Lock()
-        self._jobs: dict[int, Job] = {}
+        self._jobs: dict[int, PromptJob] = {}
         self._pending: deque[int] = deque()
         # IDs order public history. Attempt sequences order claims and change
         # on retry, while public history keeps the job in its original place.
@@ -47,10 +48,10 @@ class MockStore(PromptStore):
 
     # Job creation and lookup
 
-    async def create(self, prompt: str, *, agent: str) -> Job:
+    async def create(self, prompt: str, *, agent: str) -> PromptJob:
         """Add a new snapshot to history and enqueue its ID."""
         async with self._lock:
-            job = Job(
+            job = PromptJob(
                 id=next(self._ids), prompt=prompt, agent=agent, status=JobStatus.PENDING,
                 response="", error=None, created_at=datetime.now(UTC), started_at=None,
                 finished_at=None, enqueue_sequence=next(self._attempts),
@@ -59,7 +60,7 @@ class MockStore(PromptStore):
             self._pending.append(job.id)
             return job
 
-    async def get(self, job_id: int) -> Job | None:
+    async def get(self, job_id: int) -> PromptJob | None:
         """Return the latest stored snapshot if the ID exists."""
         async with self._lock:
             return self._jobs.get(job_id)
@@ -71,7 +72,7 @@ class MockStore(PromptStore):
         if limit < 1:
             raise ValueError("The page limit must be positive.")
         async with self._lock:
-            items: list[Job] = []
+            items: list[PromptJob] = []
             for job_id in reversed(self._jobs):
                 if before_id is not None and job_id >= before_id:
                     continue
@@ -87,7 +88,7 @@ class MockStore(PromptStore):
     # Claims and attempt writes #
     #############################
 
-    async def claim_next(self) -> Job | None:
+    async def claim_next(self) -> PromptJob | None:
         """Remove the queue head and mark it processing in the same lock scope."""
         async with self._lock:
             if not self._pending:
@@ -134,7 +135,7 @@ class MockStore(PromptStore):
     # Cancellation and retry #
     ##########################
 
-    async def cancel_pending(self, job_id: int) -> Job:
+    async def cancel_pending(self, job_id: int) -> PromptJob:
         """Remove a pending ID from the queue and save its cancellation."""
         async with self._lock:
             job = self._require(job_id)
@@ -145,7 +146,7 @@ class MockStore(PromptStore):
             self._jobs[job_id] = cancelled
             return cancelled
 
-    async def retry_failed(self, job_id: int) -> Job:
+    async def retry_failed(self, job_id: int) -> PromptJob:
         """Clear the failed attempt's state and enqueue the same job ID again."""
         async with self._lock:
             job = self._require(job_id)
@@ -163,14 +164,14 @@ class MockStore(PromptStore):
     # Private Instance Methods #
     ############################
 
-    def _active(self, job_id: int, attempt: int) -> Job | None:
+    def _active(self, job_id: int, attempt: int) -> PromptJob | None:
         """Resolve an active attempt while the caller holds the store lock."""
         job = self._jobs.get(job_id)
         if job is not None and job.status is JobStatus.PROCESSING and job.enqueue_sequence == attempt:
             return job
         return None
 
-    def _require(self, job_id: int) -> Job:
+    def _require(self, job_id: int) -> PromptJob:
         """Resolve a job or raise the public not-found error."""
         job = self._jobs.get(job_id)
         if job is None:
@@ -178,7 +179,7 @@ class MockStore(PromptStore):
         return job
 
 
-def _matches(job: Job, filters: JobFilters) -> bool:
+def _matches(job: PromptJob, filters: JobFilters) -> bool:
     """Check whether a job belongs in the requested history page."""
     return (
         (not filters.statuses or job.status in filters.statuses)

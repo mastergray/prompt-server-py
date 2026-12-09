@@ -6,10 +6,9 @@ from __future__ import annotations
 import asyncio  # Recognize cancellations during accepted writes.
 from collections.abc import Awaitable, Callable  # Type write operations and injected callbacks.
 
-# Publish committed cancellation and retry transitions.
-from ..api.sse import JobEvents, status_event
-# Share job types, job transition errors, and the store with the queue.
-from ..storage.store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
+# Share job reads and atomic transitions with the queue.
+from ..storage.store import JobFilters, JobOperationError, JobPage, PromptStore, StoreUnavailable
+from .prompt_job import JobStatus, PromptJob  # Inspect saved states and return snapshots to clients.
 
 
 class Jobs:
@@ -21,14 +20,19 @@ class Jobs:
 
     def __init__(
         self, store: PromptStore, is_agent_registered: Callable[[str], bool], dispatch_check_for_jobs: Callable[[], None],
-        max_prompt_bytes: int, events: JobEvents,
+        max_prompt_bytes: int,
     ) -> None:
-        """Bind the store, agent lookup, job check dispatch, and event publisher."""
+        """Bind the store, agent lookup, and job check dispatch."""
+
+        # Share the queue's job store and check submissions against its handler registry:
         self._store = store
         self._is_agent_registered = is_agent_registered
+
+        # Wake the worker after submission or retry commits:
         self._dispatch_check_for_jobs = dispatch_check_for_jobs
+
+        # Limit prompt bytes and reject mutations once shutdown begins:
         self._max_prompt_bytes = max_prompt_bytes
-        self._events = events
         self._accepting = True
 
     ###########################
@@ -39,7 +43,7 @@ class Jobs:
         """Reject mutations once the application begins shutting down."""
         self._accepting = False
 
-    async def submit(self, *, agent: str, prompt: str) -> Job:
+    async def submit(self, *, agent: str, prompt: str) -> PromptJob:
         """Persist a pending job and signal work without running the agent inline."""
         self._ensure_accepting()
         self._require_agent(agent)
@@ -53,7 +57,7 @@ class Jobs:
             raise JobOperationError("INVALID_PROMPT", "The prompt exceeds the byte limit.")
         return await self._persist_and_dispatch_check(self._store.create(prompt, agent=agent))
 
-    async def read(self, job_id: int) -> Job:
+    async def read(self, job_id: int) -> PromptJob:
         """Read the latest snapshot or raise the public not-found error."""
         job = await self._store.get(job_id)
         if job is None:
@@ -64,12 +68,12 @@ class Jobs:
         """Read a page from the store using the caller's filters and ID boundary."""
         return await self._store.list_jobs(filters=filters, limit=limit, before_id=before_id)
 
-    async def cancel(self, job_id: int) -> Job:
+    async def cancel(self, job_id: int) -> PromptJob:
         """Cancel pending work and publish the committed status change."""
         self._ensure_accepting()
-        return await self._events.commit(lambda: self._store.cancel_pending(job_id), status_event)
+        return await self._store.cancel_pending(job_id)
 
-    async def retry(self, job_id: int) -> Job:
+    async def retry(self, job_id: int) -> PromptJob:
         """Requeue a failed job under the same ID and original agent."""
         self._ensure_accepting()
         job = await self.read(job_id)
@@ -78,15 +82,13 @@ class Jobs:
         # Agent assignment and the registry are immutable. Checking them here
         # does not replace the store's atomic state guard on the write.
         self._require_agent(job.agent)
-        return await self._persist_and_dispatch_check(
-            self._events.commit(lambda: self._store.retry_failed(job_id), status_event),
-        )
+        return await self._persist_and_dispatch_check(self._store.retry_failed(job_id))
 
     ############################
     # Private Instance Methods #
     ############################
 
-    async def _persist_and_dispatch_check(self, write: Awaitable[Job]) -> Job:
+    async def _persist_and_dispatch_check(self, write: Awaitable[PromptJob]) -> PromptJob:
         """Dispatch a check after the write settles, even if the HTTP waiter is gone."""
         try:
             saved = await write

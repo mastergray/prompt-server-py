@@ -1,9 +1,10 @@
 # Prompt Server for Python — v0.1.0-rc.2
 
-This candidate replaces the custom dispatcher with one Agent Proc execution
-actor. `PromptStore` remains the only job backlog. Hive Queue dispatches
-`CheckForJobs` to the worker without job IDs or prompt text. The worker
-dispatches each claimed prompt directly to its registered handler.
+This candidate replaces the custom dispatcher with one queue worker.
+`PromptStore` remains the only job backlog. Hive Queue dispatches
+`CheckForWork` to the `prompt_agent` entry point without job IDs or
+prompt text. The entry point claims a `PromptJob` and invokes its
+registered handler in the same slot.
 
 ## What changed
 
@@ -21,13 +22,17 @@ dispatches each claimed prompt directly to its registered handler.
 - `PromptServer.agent(name, handler)` now binds an async handler directly.
   `PromptQueue` passes the shared runner and a per-attempt output callback
   as keyword arguments. Prompt Server no longer exports `AgentContext`.
-  The Agent Proc worker still uses its own context.
+  The queue entry point reads the message from the Hive Queue worker
+  context without binding a dummy runner.
 - Set `runner.provider` to `mock` to exercise the same prompt route, saved
   output, and SSE without a provider CLI or credentials. Claude Sonnet
   remains the default, and Codex remains opt-in.
 - `PromptOutput` owns the streamed output types and gives the queue's
-  drain loop a `read_next()` callback. The queue still owns persistence,
-  and SSE delivery is unchanged.
+  drain loop a `read_next()` callback. The server registers the console
+  writer as a listener. SSE follows committed job changes by ID without
+  depending on the queue buffer. The SSE wire format is unchanged.
+- `PromptQueueOptions` groups the per-attempt chunk limit and worker
+  concurrency without changing server configuration names.
 - `JobError` owns the standard saved failure records. Live shutdown and
   SQLite recovery share the same interruption factory without changing
   the saved code or message.
@@ -68,7 +73,7 @@ corresponding package path.
 | `prompt_server.store` | `prompt_server.storage.store` |
 | `prompt_server.worker` or `prompt_server.queue.dispatch` for `PromptQueue` | `prompt_server.queue.prompt_queue` |
 | `prompt_server.OutputEvent` | `prompt_server.PromptOutputEvent` |
-| `prompt_server.queue.queue_messages` | `prompt_server.queue.prompt_queue_messages` |
+| Internal queue wake-up modules, including `prompt_queue_messages` | `PromptJob.check_for_work()` in `prompt_server.jobs.prompt_job` |
 
 The installed CLI command is still `prompt-server`. Apps such as
 `rag-db-py` need to update old imports and replace startup factories,
@@ -102,7 +107,7 @@ the Python agent handler signature are unchanged.
 
 ## Qualification
 
-- All 190 local Prompt Server tests and both Docker restart scenarios
+- All 199 local Prompt Server tests and both Docker restart scenarios
   passed.
 - All 10 opt-in live tests passed with authenticated Claude Sonnet
   and Codex CLIs.

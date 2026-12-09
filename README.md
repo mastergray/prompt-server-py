@@ -91,11 +91,10 @@ return `202` once the store write succeeds. They don't wait for an
 execution slot or a runner result. Read, list, and cancel use the store
 without going through the execution queue.
 
-There are two dispatches. `PromptQueue` sends a `CheckForJobs` message
-to the Agent Proc worker through Hive Queue. That message carries no job
-payload. The worker claims the oldest pending job from `PromptStore`,
-then dispatches the stored prompt directly to the named agent. The job
-doesn't go through Hive Queue.
+`PromptQueue` sends a payload-free `CheckForWork` message to the
+queue-facing `prompt_agent` entry point. It claims the oldest pending
+`PromptJob` from `PromptStore` and invokes the assigned handler in the
+same slot. The job record doesn't go through Hive Queue.
 
 A slot stays occupied until the runner exits, output is saved, and the
 terminal write settles. The default is one slot. Raising
@@ -105,8 +104,9 @@ FIFO claim order.
 For live output, the runner emits a `PromptOutputEvent` for each text
 chunk, labeled `stdout` or `stderr`. The handler gets only the
 `emit` callback. `PromptQueue` owns the per-attempt buffer and gives its
-single drain loop a `read_next()` callback. SSE receives committed
-updates, not the buffer itself.
+single drain loop a `read_next()` callback. The server's console writer
+is a queue output listener. SSE subscribes by job ID to committed
+changes from the shared store, not to the output buffer.
 
 ## Configuration reference
 
@@ -281,9 +281,9 @@ reference it. The server won't substitute a different agent.
 | Package | What it owns |
 | --- | --- |
 | [`server/`](src/prompt_server/server) | `PromptServer`, startup configuration, and the CLI. It wires the other components together. Bind agents and routes here, then call `.build()` for an ASGI app or `.launch()` to start the server. |
-| [`jobs/`](src/prompt_server/jobs) | The job operations exposed to routes. It validates submissions, checks names against the queue's handler registry, and requests a job check after a submit or retry commits. |
-| [`storage/`](src/prompt_server/storage) | Job records, atomic state transitions, and the FIFO backlog. Memory and SQLite implement the same `PromptStore` contract. |
-| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns the job lifecycle, and `prompt_queue_messages.py` defines `CheckForJobs`. `prompt_output.py` owns the live output types and per-attempt buffer. `queue/runner/` houses the live adapter and mock, and `queue/agents/prompt_agent.py` defines the built-in handler. |
+| [`jobs/`](src/prompt_server/jobs) | `PromptJob`, the `CheckForWork` message, and the job operations exposed to routes. It validates submissions and requests a job check after a submit or retry commits. |
+| [`storage/`](src/prompt_server/storage) | Atomic state transitions, the FIFO backlog, and observation of committed changes. Memory and SQLite implement the same `PromptStore` contract. |
+| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns attempts, `PromptQueueOptions` holds queue limits, and `PromptOutput` buffers unsaved chunks per attempt. The queue contains the runner adapters and the built-in `prompt_agent` handler and work entry point. |
 | [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use the jobs service rather than calling the runner. |
 
 The package root contains only public exports. Use

@@ -12,6 +12,7 @@ from typing import Self  # Preserve the fluent builder type.
 import uvicorn  # Run the ASGI server when launched directly.
 from fastapi import FastAPI  # Build the HTTP application without opening a listener.
 
+from ..api import sse  # Stream committed job changes through the HTTP adapter.
 # Attach request policy, standard routes, and their error handlers.
 from ..api.routes import (
     RequestPolicy,
@@ -22,15 +23,16 @@ from ..api.routes import (
     retry_prompt,
     submit_prompt,
 )
-from ..api.sse import JobEvents, stream_prompt_events  # Publish committed updates over SSE.
 from ..jobs.service import Jobs  # Wire HTTP job operations to storage and the queue.
 from ..queue.agents import Agent  # Type the registered handler.
 from ..queue.agents.prompt_agent import prompt_agent  # Register the built-in prompt behavior.
 from ..queue.prompt_output import ConsoleSink, print_output  # Type and supply the console callback.
 from ..queue.prompt_queue import PromptQueue  # Own dispatch and the store lifecycle.
+from ..queue.prompt_queue_options import PromptQueueOptions  # Supply the queue's chunk and concurrency limits.
 from ..queue.runner.mock_runner import MockRunner  # Supply the credential-free runner profile.
 from ..queue.runner.prompt_runner import PromptRunner, Runner, RunnerFactory  # Build or inject a live runner.
 from ..storage.mock_store import MockStore  # Supply the default in-memory store.
+from ..storage.observed_store import ObservedPromptStore  # Share one committed-change boundary.
 from ..storage.sqlite import SQLitePromptStore  # Supply durable SQLite storage.
 from ..storage.store import PromptStore  # Type the store shared by jobs and the queue.
 # Validate server settings and keep the bearer token out of child processes.
@@ -68,13 +70,21 @@ class PromptServer:
             or output_buffer_capacity < 1
         ):
             raise ConfigurationError("The output buffer capacity must be positive.")
+
+        # Keep listener, authentication, and execution settings until the app starts:
         self._settings = settings
+
+        # Prefer configured instances to the compatibility factories at startup:
         self._configured_store = store
         self._configured_runner = runner
         self._runner_factory = runner_factory
         self._store_factory = store_factory
+
+        # Register the operator output observer and configure the queue's chunk budget:
         self._console_sink = console_sink or print_output
         self._output_buffer_capacity = output_buffer_capacity
+
+        # Gather fluent registrations before building the app:
         self._agents: dict[str, Agent] = {}
         self._routes: dict[tuple[str, str], _Route] = {}
 
@@ -141,35 +151,31 @@ class PromptServer:
             """Make shared job services available only while the queue is running."""
             token = read_token(settings)
             runner = self._build_runner(settings)
-            store = self._build_store()
-            events = JobEvents(store)
+            store = ObservedPromptStore(self._build_store(), subscriber_capacity=sse.SUBSCRIBER_CAPACITY)
             queue = PromptQueue(
-                store, runner, agents, self._console_sink, self._output_buffer_capacity, events,
-                max_concurrent_jobs=settings.max_concurrent_jobs,
+                store, runner, agents, options=PromptQueueOptions(
+                    runner_output_capacity=self._output_buffer_capacity,
+                    max_concurrent_jobs=settings.max_concurrent_jobs,
+                ),
             )
-            jobs = Jobs(
-                store, queue.is_agent_registered, queue.dispatch_check_for_jobs, settings.max_prompt_bytes, events,
-            )
+            queue.listen_to_output(self._console_sink)
+            jobs = Jobs(store, queue.is_agent_registered, queue.dispatch_check_for_jobs, settings.max_prompt_bytes)
+            await queue.start()
+            # Do not publish HTTP dependencies until the queue can use the store.
+            app.state.observed_store = store
+            app.state.jobs = jobs
+            app.state.bearer_token = token
             try:
-                await queue.start()
-                # Do not publish HTTP dependencies until the queue can use the store.
-                app.state.job_events = events
-                app.state.jobs = jobs
-                app.state.bearer_token = token
-                try:
-                    yield
-                finally:
-                    jobs.stop_accepting()
-                    app.state.bearer_token = None
-                    try:
-                        # Keep the store and event hub alive for the final
-                        # writes from jobs finishing during shutdown.
-                        await queue.stop(settings.shutdown_grace_ms)
-                    finally:
-                        del app.state.job_events
-                        del app.state.jobs
+                yield
             finally:
-                events.close()
+                jobs.stop_accepting()
+                app.state.bearer_token = None
+                try:
+                    # The queue closes the shared store and its feed after the final writes.
+                    await queue.stop(settings.shutdown_grace_ms)
+                finally:
+                    del app.state.observed_store
+                    del app.state.jobs
 
         app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
         app.add_middleware(RequestPolicy, max_body_bytes=settings.max_body_bytes)
@@ -251,7 +257,7 @@ def create_server(
         .agent("prompt", prompt_agent)
         .POST("/prompt", submit_prompt, status_code=202)
         .GET("/prompt/{id}", read_prompt)
-        .GET("/prompt/{id}/events", stream_prompt_events)
+        .GET("/prompt/{id}/events", sse.stream_prompt_events)
         .POST("/prompt/{id}/retry", retry_prompt, status_code=202)
         .DELETE("/prompt/{id}", cancel_prompt)
         .GET("/prompts", list_prompts)

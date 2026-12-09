@@ -12,7 +12,8 @@ from types import TracebackType  # Describe exceptions leaving the inspection co
 from typing import Self, TypeVar  # Type the context return and the result of a transaction.
 
 # Implement the shared store contract, records, and transition errors.
-from .store import Job, JobError, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
+from ..jobs.prompt_job import PromptJob
+from .store import JobError, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
 
 _T = TypeVar("_T")
 _SCHEMA = """
@@ -115,9 +116,9 @@ class SQLitePromptStore(PromptStore):
     # Job creation and lookup #
     ###########################
 
-    async def create(self, prompt: str, *, agent: str) -> Job:
+    async def create(self, prompt: str, *, agent: str) -> PromptJob:
         """Insert a pending job and allocate its queue sequence in one transaction."""
-        def create_job(db: sqlite3.Connection) -> Job:
+        def create_job(db: sqlite3.Connection) -> PromptJob:
             cursor = db.execute(
                 """INSERT INTO jobs(prompt, agent, status, created_at, enqueue_sequence)
                    VALUES (?, ?, 'PENDING', ?, ?)""",
@@ -128,7 +129,7 @@ class SQLitePromptStore(PromptStore):
 
         return await self._run(create_job, write=True)
 
-    async def get(self, job_id: int) -> Job | None:
+    async def get(self, job_id: int) -> PromptJob | None:
         """Read a committed snapshot for the given ID."""
         return await self._run(lambda db: _read(db, job_id))
 
@@ -170,9 +171,9 @@ class SQLitePromptStore(PromptStore):
     # Claims and attempt writes #
     #############################
 
-    async def claim_next(self) -> Job | None:
+    async def claim_next(self) -> PromptJob | None:
         """Select and claim the oldest pending row in one write transaction."""
-        def claim(db: sqlite3.Connection) -> Job | None:
+        def claim(db: sqlite3.Connection) -> PromptJob | None:
             row = db.execute(
                 "SELECT id FROM jobs WHERE status = 'PENDING' ORDER BY enqueue_sequence LIMIT 1",
             ).fetchone()
@@ -221,9 +222,9 @@ class SQLitePromptStore(PromptStore):
     # Cancellation and retry #
     ##########################
 
-    async def cancel_pending(self, job_id: int) -> Job:
+    async def cancel_pending(self, job_id: int) -> PromptJob:
         """Check that a row is pending and cancel it in one transaction."""
-        def cancel(db: sqlite3.Connection) -> Job:
+        def cancel(db: sqlite3.Connection) -> PromptJob:
             job = _require(db, job_id)
             if job.status is not JobStatus.PENDING:
                 raise JobOperationError("CANCEL_NOT_ALLOWED", "Only pending jobs can be cancelled.")
@@ -232,9 +233,9 @@ class SQLitePromptStore(PromptStore):
 
         return await self._run(cancel, write=True)
 
-    async def retry_failed(self, job_id: int) -> Job:
+    async def retry_failed(self, job_id: int) -> PromptJob:
         """Reset a failed row and allocate a new queue position without changing its ID."""
-        def retry(db: sqlite3.Connection) -> Job:
+        def retry(db: sqlite3.Connection) -> PromptJob:
             job = _require(db, job_id)
             if job.status is not JobStatus.ERROR:
                 raise JobOperationError("RETRY_NOT_ALLOWED", "Only failed jobs can be retried.")
@@ -339,12 +340,12 @@ def _sqlite_id(value: int) -> int:
     return value if 0 < value < 2**63 else -1
 
 
-def _read(db: sqlite3.Connection, job_id: int) -> Job | None:
+def _read(db: sqlite3.Connection, job_id: int) -> PromptJob | None:
     row = db.execute("SELECT * FROM jobs WHERE id = ?", (_sqlite_id(job_id),)).fetchone()
     return _job(row) if row is not None else None
 
 
-def _require(db: sqlite3.Connection, job_id: int) -> Job:
+def _require(db: sqlite3.Connection, job_id: int) -> PromptJob:
     job = _read(db, job_id)
     if job is None:
         raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
@@ -356,8 +357,8 @@ def _next_sequence(db: sqlite3.Connection) -> int:
     return db.execute("SELECT value FROM queue_sequence WHERE singleton = 1").fetchone()[0]
 
 
-def _job(row: sqlite3.Row) -> Job:
-    return Job(
+def _job(row: sqlite3.Row) -> PromptJob:
+    return PromptJob(
         id=row["id"], prompt=row["prompt"], agent=row["agent"], status=JobStatus(row["status"]),
         response=row["response"],
         error=JobError(row["error_code"], row["error_message"]) if row["error_code"] is not None else None,
