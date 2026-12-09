@@ -77,6 +77,10 @@ Python-registered handler runs with those dependencies.
 
 ## 4.3. Qualify and document the candidate
 
+**Status** — Complete for local review. See the
+[qualification and migration notes](RELEASE-rc3.md) for the results.
+Publishing or tagging the candidate is a separate step.
+
 Run the shared store, HTTP, and SSE suites, the Docker restart checks,
 and the opt-in live Claude and Codex checks. Verify the downstream
 `rag-db-py` composition against the new constructor. Qualification

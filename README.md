@@ -11,6 +11,8 @@ See the [server spec](docs/spec.md) for the public contract and the
 [RC.2 spec](docs/spec-rc2.md) for the execution changes. The
 [RC.2 roadmap](docs/ROADMAP-rc2.md) tracks verification and deferred work.
 See the [RC.2 release notes](docs/RELEASE-rc2.md) for the upgrade summary.
+The [RC.3 spec](docs/spec-rc3.md) and
+[migration notes](docs/RELEASE-rc3.md) cover direct Python composition.
 
 ## Quick start
 
@@ -154,6 +156,37 @@ their queue positions, even if the process stopped after saving a job but
 before signaling the actor. A job left processing becomes `ERROR` with
 `PROMPT_INTERRUPTED` and retains its saved output. The server never retries
 it automatically.
+
+## Supply a store and runner in Python
+
+Pass configured instances directly. This example uses SQLite and the
+credential-free mock runner with the built-in prompt routes.
+
+```python
+from pathlib import Path
+
+from prompt_server import ServerSettings, create_server
+from prompt_server.queue.runner.mock_runner import MockRunner
+from prompt_server.storage.sqlite import SQLitePromptStore
+
+settings = ServerSettings(bearer_token_env="PROMPT_SERVER_TOKEN")
+store = SQLitePromptStore(Path("jobs.db"))
+runner = MockRunner()
+
+create_server(settings, store=store, runner=runner).launch()
+```
+
+Use `PromptServer(settings, store=store, runner=runner)` instead if you want
+to register all agents and routes yourself. An omitted store uses
+`MockStore` unless legacy settings select another backend. The queue opens
+the supplied store before serving requests, then closes it after active
+attempts and final writes settle. The job routes and queue share that
+same instance. Building the app does not open the store.
+
+A custom store implements `PromptStore`, including its async `start()`
+and `close()` methods. A custom runner implements `Runner.run(prompt,
+emit=...)`. Explicit instances replace the corresponding factory
+arguments for that setup. The existing CLI and JSON format are unchanged.
 
 ## Add an agent and routes
 
