@@ -87,14 +87,14 @@ Stderr is console diagnostics only.
 ## How jobs run
 
 HTTP routes call `PromptQueue` through `JobsDependency`. The queue
-manages job state through `PromptJob` operations backed by
+manages job state through `PromptJobManager`, which owns access to
 `PromptStore`. Submit and retry return `202` once the store write
 succeeds. They don't wait for an execution slot or a runner result.
 Read, list, and cancel don't schedule work.
 
 `PromptQueue` sends a payload-free `CheckForWork` message to
-`PromptAgent`. The agent claims the oldest pending `PromptJob` from
-`PromptStore` and runs its stored text using the runner Agent Proc
+`PromptAgent`. The agent claims the oldest pending `PromptJobRecord`
+through the queue and runs its stored text using the runner Agent Proc
 bound to it, or invokes an explicitly registered handler. It does
 both in the same slot. The job record doesn't go through Hive Queue.
 If the store is empty, the agent goes idle until the next wake-up.
@@ -109,7 +109,7 @@ chunk, labeled `stdout` or `stderr`. The handler gets only the
 `emit` callback. `PromptQueue` owns the per-attempt buffer and gives its
 single drain loop a `read_next()` callback. The server's console writer
 is a queue output listener. SSE subscribes by job ID to committed
-changes from the shared store, not to the output buffer.
+changes through `PromptJobManager`, not to the output buffer.
 
 ## Configuration reference
 
@@ -168,7 +168,7 @@ from pathlib import Path
 
 from prompt_server import ServerSettings, create_server
 from prompt_server.queue.runner.mock_runner import MockRunner
-from prompt_server.storage.sqlite import SQLitePromptStore
+from prompt_server.storage.stores import SQLitePromptStore
 
 settings = ServerSettings(bearer_token_env="PROMPT_SERVER_TOKEN")
 store = SQLitePromptStore(Path("jobs.db"))
@@ -287,8 +287,8 @@ and package organization conventions.
 | Package | What it owns |
 | --- | --- |
 | [`server/`](src/prompt_server/server) | `PromptServer`, startup configuration, and the CLI. It wires the other components together. Bind agents and routes here, then call `.build()` for an ASGI app or `.launch()` to start the server. |
-| [`jobs/`](src/prompt_server/jobs) | `PromptJob` snapshots, job state operations, and job errors. |
-| [`storage/`](src/prompt_server/storage) | Atomic state transitions, the FIFO backlog, and observation of committed changes. Memory and SQLite implement the same `PromptStore` contract. |
+| [`jobs/`](src/prompt_server/jobs) | Detached `PromptJobRecord` snapshots, job errors, and `PromptJobManager`, which binds the configured store and exposes job operations and committed updates. |
+| [`storage/`](src/prompt_server/storage) | The shared contract in `prompt_store.py` and its query types. Concrete backends live in `stores/` and own atomic transitions, filtering, and pagination. Both return normalized `PromptJobRecord` values. |
 | [`queue/`](src/prompt_server/queue) | `PromptQueue` owns job admission, wake-ups, and attempts. `PromptAgent` receives `CheckForWork` and processes built-in prompts, `PromptQueueOptions` holds queue limits, and `PromptOutput` buffers unsaved chunks per attempt. |
 | [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use queue job operations rather than calling the runner. |
 

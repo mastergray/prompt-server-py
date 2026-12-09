@@ -15,8 +15,9 @@ from agent_proc import (
 )
 
 from prompt_server import OutputSink, PromptOutputEvent, PromptServer, Runner, ServerSettings, create_server
+from prompt_server.jobs.prompt_job_manager import PromptJobManager
 from prompt_server.api.routes import read_prompt, submit_prompt
-from prompt_server.jobs.prompt_job import PromptJob
+from prompt_server.jobs.prompt_job_record import PromptJobRecord
 from prompt_server.queue.agents.prompt_agent import CheckForWork, PromptAgent
 from prompt_server.queue.agents import Agent
 from prompt_server.queue.prompt_queue import PromptQueue
@@ -73,11 +74,11 @@ async def test_prompt_agent_claims_and_runs_with_the_runner_bound_by_agent_proc(
     responses: list[str] = []
     released = asyncio.Event()
 
-    async def claim_next() -> PromptJob | None:
+    async def claim_next() -> PromptJobRecord | None:
         assert proc.in_flight == 1
-        return await PromptJob.claim_next(store)
+        return await store.claim_next()
 
-    async def run_attempt(claimed: PromptJob, run: Callable[[OutputSink], Awaitable[str]]) -> None:
+    async def run_attempt(claimed: PromptJobRecord, run: Callable[[OutputSink], Awaitable[str]]) -> None:
         assert claimed.id == job.id and claimed.status_label == "PROCESSING"
         responses.append(await run(events.append))
 
@@ -92,7 +93,7 @@ async def test_prompt_agent_claims_and_runs_with_the_runner_bound_by_agent_proc(
         await wait(released)
         assert calls == []
         saved = await store.get(job.id)
-        assert saved is not None and saved.status == "PENDING"
+        assert saved is not None and saved.status_label == "PENDING"
 
         released.clear()
         proc.send(PromptAgent.AGENT_ID, CheckForWork())
@@ -109,14 +110,14 @@ async def test_prompt_agent_claims_and_runs_with_the_runner_bound_by_agent_proc(
 @pytest.mark.parametrize("name", ["", " padded ", None])
 def test_queue_rejects_invalid_handler_names(name: str) -> None:
     """Reject invalid names at the queue boundary before the store starts."""
-    queue = PromptQueue(MockStore(), ControlledRunner())
+    queue = PromptQueue(PromptJobManager(MockStore()), ControlledRunner())
     with pytest.raises(ConfigurationError, match="Agent names"):
         queue.agent(name, echo_prompt)
 
 
 def test_queue_registers_handlers_explicitly_and_rejects_duplicates_and_sync() -> None:
     """Install async handlers before start without invoking or replacing them."""
-    queue = PromptQueue(MockStore(), ControlledRunner())
+    queue = PromptQueue(PromptJobManager(MockStore()), ControlledRunner())
     assert queue.is_agent_registered("prompt")
     assert not queue.is_agent_registered("custom")
     assert queue.agent("custom", echo_prompt) is queue
@@ -145,7 +146,7 @@ async def test_queue_freezes_registration_before_awaiting_store_start() -> None:
 
     store = GatedStore()
     job = await store.create("waiting", agent="late")
-    queue = PromptQueue(store, ControlledRunner())
+    queue = PromptQueue(PromptJobManager(store), ControlledRunner())
     startup = asyncio.create_task(queue.start())
     try:
         await wait(entered)
@@ -157,7 +158,7 @@ async def test_queue_freezes_registration_before_awaiting_store_start() -> None:
             await startup
 
     saved = await store.get(job.id)
-    assert saved is not None and saved.status == "PENDING"
+    assert saved is not None and saved.status_label == "PENDING"
     assert not queue.is_agent_registered("late")
 
 
@@ -232,7 +233,7 @@ async def test_class_worker_routes_wakeups_to_each_queue_independently() -> None
         return await runner.run(prompt, emit=emit)
 
     runs = [runner.script(prompt, result=f"done: {prompt}") for runner, prompt in zip(runners, prompts, strict=True)]
-    queues = tuple(PromptQueue(store, runner).agent("same", custom) for store, runner in zip(stores, runners, strict=True))
+    queues = tuple(PromptQueue(PromptJobManager(store), runner).agent("same", custom) for store, runner in zip(stores, runners, strict=True))
     jobs = [await store.create(prompt, agent="same") for store, prompt in zip(stores, prompts, strict=True)]
     assert jobs[0].id == jobs[1].id
 
@@ -245,7 +246,7 @@ async def test_class_worker_routes_wakeups_to_each_queue_independently() -> None
             run.release()
         async with asyncio.timeout(3):
             for store, job, prompt in zip(stores, jobs, prompts, strict=True):
-                while (saved := await store.get(job.id)) is None or saved.status != "DONE":
+                while (saved := await store.get(job.id)) is None or saved.status_label != "DONE":
                     await asyncio.sleep(0)
                 assert saved.response == f"done: {prompt}"
 
@@ -258,7 +259,7 @@ async def test_worker_releases_slot_even_on_unexpected_execution_failure() -> No
     halted = asyncio.Event()
 
     class BrokenStore(MockStore):
-        async def claim_next(self) -> PromptJob | None:
+        async def claim_next(self) -> PromptJobRecord | None:
             raise RuntimeError("unexpected store failure")
 
     class ObservableQueue(PromptQueue):

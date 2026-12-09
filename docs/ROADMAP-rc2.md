@@ -278,7 +278,8 @@ changes preserve behavior.
 
 ### 4.5. Queue handler and worker registration
 
-**Status** — Planned.
+**Status** — Implemented and committed. Worker binding tests landed in
+`7b15905` and the implementation landed in `af2c2f2`.
 
 Replace the constructor's handler mapping with
 `PromptQueue.agent(name, handler)`. The queue owns the registry and
@@ -331,8 +332,8 @@ worker again even if it races with an empty check.
 
 ### 4.6. Manage job state through PromptJob
 
-**Status** — Implemented and verified locally. Pending code review.
-Milestone 4.8 supersedes this design. This section records the 4.6 checkpoint.
+**Status** — Superseded by 4.8. This section records the earlier
+implementation and local verification.
 The job-operation tests landed in `2540d18`, and the record-boundary
 acceptance tests landed before implementation in `2e20cd1`. All 237
 Prompt Server tests passed, including Docker restarts and live Claude
@@ -406,13 +407,12 @@ attempt failure and a raised rejection.
 
 ### 4.8. Put job persistence behind PromptJobManager
 
-**Status** — Manager and listing refactor implemented and verified locally.
-Moving subscription coordination into the manager is pending.
+**Status** — Implemented and verified locally. Release qualification pending.
 Supersedes the job and record split from 4.6. Acceptance tests landed
-first in `250f60e`. Before the subscription follow-up, the offline suites
-passed with 226 Prompt Server
-tests and 210 downstream RAG DB tests. Docker and live-runner
-qualification were not repeated for this milestone.
+before implementation in `250f60e` and `9184fa9`. The offline suites
+passed with 234 Prompt Server tests and 210 downstream RAG DB tests,
+including the `PromptJobRecord` rename and legacy import checks.
+Docker and live-runner qualification were not repeated for this milestone.
 
 Construct one `PromptJobManager` per built server with the configured
 `PromptStore`. Keep the store private to the manager. Pass the manager
@@ -427,14 +427,19 @@ directly. The store remains responsible for persistence and atomic
 transitions. Keep `PromptJobManagerEvent` as the subscription payload
 and leave the SSE wire format unchanged.
 
-Make `PromptJob` the single normalized data class returned by store
-adapters. Remove the separate `PromptStoreRecord` and record-to-job
-mapping step. Preserve persisted status labels, attempt fencing, and
+Group concrete store backends under `storage/stores/` and name the
+shared contract module `storage/prompt_store.py`. Keep the previous
+storage import paths as compatibility re-exports.
+
+Rename the data-only `PromptJob` class to `PromptJobRecord`. It is the
+single normalized data class returned by store adapters and used by
+the manager, queue, and routes. Do not add a separate `PromptStoreRecord`
+or a record-to-job mapping step. Preserve persisted status labels, attempt fencing, and
 the HTTP and SSE response formats.
 
 Keep `PromptStoreFilters` as the single listing filter type and
 `PromptStorePage` as the single page type. The store filters, sorts,
-and paginates. The manager returns the page of `PromptJob` values with
+and paginates. The manager returns the page of `PromptJobRecord` values with
 its next-page boundary intact. Remove `PromptJobFilters` and
 `PromptJobPage`. The route renders the data and encodes the HTTP cursor.
 

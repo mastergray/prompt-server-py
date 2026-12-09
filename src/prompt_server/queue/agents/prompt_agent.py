@@ -9,7 +9,7 @@ from typing import ClassVar  # Keep identity and diagnostics shared without stor
 # Register the agent and use its native runner and output types inside the worker.
 from agent_proc import AgentContext, AgentProc, LLMRunnerOutputEvent, LLMRunnerRunConfig, LLMRunnerStreamEvent
 
-from ...jobs.prompt_job import PromptJob  # Type the stored job received from a claim.
+from ...jobs.prompt_job_record import PromptJobRecord  # Type the stored job received from a claim.
 from ..prompt_output import OutputSink, PromptOutputEvent  # Forward raw chunks into the current attempt.
 
 RunPrompt = Callable[[OutputSink], Awaitable[str]]
@@ -36,8 +36,8 @@ class PromptAgent:
         agent_proc: AgentProc,
         runner_id: str,
         *,
-        claim_next: Callable[[], Awaitable[PromptJob | None]],
-        run_attempt: Callable[[PromptJob, RunPrompt], Awaitable[None]],
+        claim_next: Callable[[], Awaitable[PromptJobRecord | None]],
+        run_attempt: Callable[[PromptJobRecord, RunPrompt], Awaitable[None]],
         slot_released: Callable[[], None],
     ) -> None:
         """Bind the worker to the queue's registered runner and attempt callbacks."""
@@ -52,8 +52,8 @@ class PromptAgent:
         cls,
         context: AgentContext,
         *,
-        claim_next: Callable[[], Awaitable[PromptJob | None]],
-        run_attempt: Callable[[PromptJob, RunPrompt], Awaitable[None]],
+        claim_next: Callable[[], Awaitable[PromptJobRecord | None]],
+        run_attempt: Callable[[PromptJobRecord, RunPrompt], Awaitable[None]],
         slot_released: Callable[[], None],
     ) -> None:
         """Claim a job, run its prompt in this slot, and release the slot on exit."""

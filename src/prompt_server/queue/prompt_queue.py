@@ -10,10 +10,13 @@ from typing import ClassVar, Self  # Mark queue constants and preserve fluent re
 
 from agent_proc import AgentProc, AgentProcConfig  # Configure the single scheduling worker.
 
+from ..jobs.prompt_job_record import PromptJobRecord  # Work with normalized job data.
 from ..jobs.prompt_job_error import PromptJobError  # Construct the public error saved on failed jobs.
-from ..jobs.prompt_job import PromptJob  # Manage stored jobs and attempts.
+from ..jobs.prompt_job_manager import PromptJobManager  # Delegate job I/O and store lifecycle.
 from ..server.config import ConfigurationError  # Reject unresolved pending handlers at startup.
-from ..storage.store import JobFilters, JobPage, PromptStore, StoreUnavailable  # Type the store boundary.
+from ..storage.prompt_store_filters import PromptStoreFilters  # Specify jobs to list.
+from ..storage.prompt_store_page import PromptStorePage  # Type paginated job results.
+from ..storage.prompt_store import StoreUnavailable  # Type the store boundary.
 from .agents import Agent, register_handler  # Validate and store named job handlers.
 from .agents.prompt_agent import CheckForWork, PromptAgent, RunPrompt  # Bind and wake the worker.
 from .prompt_output import OutputListener, OutputSink, PromptOutput, PromptOutputEvent  # Handle raw output.
@@ -38,12 +41,12 @@ class PromptQueue:
     ###############
 
     def __init__(
-        self, store: PromptStore, runner: Runner, *, options: PromptQueueOptions | None = None,
+        self, job_manager: PromptJobManager, runner: Runner, *, options: PromptQueueOptions | None = None,
     ) -> None:
         """Bind the actor and initialize lifecycle and storage guards."""
 
-        # Own store startup and shutdown and pass the same store to each job operation:
-        self._store = store
+        # Schedule job and lifecycle operations without holding the store:
+        self._jobs = job_manager
 
         # Give explicit handlers the same runner instance that Agent Proc delegates to:
         self._runner = runner
@@ -105,7 +108,7 @@ class PromptQueue:
     async def start(self) -> None:
         """Open the shared store and validate pending work before dispatch."""
         self._registration_frozen = True
-        await self._store.start()
+        await self._jobs.start()
         self._store_started = True
         try:
             await self._validate_pending_agents()
@@ -118,47 +121,47 @@ class PromptQueue:
         """Halt dispatch, settle active attempts, and release the store."""
         await self._settle_attempts(grace_ms)
         if self._store_started:
-            await self._store.close()
+            await self._jobs.close()
             self._store_started = False
 
     def is_agent_registered(self, name: str) -> bool:
         """Check the same handler resolution used to dispatch claimed jobs."""
         return name == PromptAgent.HANDLER_ID or name in self._agents
 
-    async def submit(self, *, agent: str, prompt: str) -> PromptJob:
+    async def submit(self, *, agent: str, prompt: str) -> PromptJobRecord:
         """Validate admission, persist the job, and request a worker check."""
         self._ensure_accepting()
         self._require_agent(agent)
         self._validate_prompt(prompt)
-        return await self._persist_and_check(PromptJob.create(self._store, prompt, agent=agent))
+        return await self._persist_and_check(self._jobs.create(prompt, agent=agent))
 
-    async def read(self, job_id: int) -> PromptJob:
+    async def read(self, job_id: int) -> PromptJobRecord:
         """Read the latest job snapshot or report that the job does not exist."""
-        job = await PromptJob.get(self._store, job_id)
+        job = await self._jobs.get(job_id)
         if job is None:
             raise PromptJobError.prompt_not_found()
         return job
 
     async def list_jobs(
-        self, *, filters: JobFilters, limit: int, before_id: int | None = None,
-    ) -> JobPage:
+        self, *, filters: PromptStoreFilters, limit: int, before_id: int | None = None,
+    ) -> PromptStorePage:
         """Read a page of snapshots without scheduling work."""
-        return await PromptJob.list_jobs(self._store, filters=filters, limit=limit, before_id=before_id)
+        return await self._jobs.list_jobs(filters=filters, limit=limit, before_id=before_id)
 
-    async def cancel(self, job_id: int) -> PromptJob:
+    async def cancel(self, job_id: int) -> PromptJobRecord:
         """Cancel a pending job if the store still permits the transition."""
         self._ensure_accepting()
         job = await self.read(job_id)
-        return await job.cancel(self._store)
+        return await self._jobs.cancel(job.id)
 
-    async def retry(self, job_id: int) -> PromptJob:
+    async def retry(self, job_id: int) -> PromptJobRecord:
         """Requeue a failed job for its original handler before waking the worker."""
         self._ensure_accepting()
         job = await self.read(job_id)
-        if job.status != PromptJob.STATUS["ERROR"]:
+        if job.status != PromptJobRecord.STATUS["ERROR"]:
             raise PromptJobError.retry_not_allowed()
         self._require_agent(job.agent)
-        return await self._persist_and_check(job.retry(self._store))
+        return await self._persist_and_check(self._jobs.retry(job.id))
 
     def check_for_jobs(self) -> None:
         """Request a job check without waiting for the worker."""
@@ -196,7 +199,7 @@ class PromptQueue:
         if size > self._options.max_prompt_bytes:
             raise PromptJobError.invalid_prompt("The prompt exceeds the byte limit.")
 
-    async def _persist_and_check(self, write: Awaitable[PromptJob]) -> PromptJob:
+    async def _persist_and_check(self, write: Awaitable[PromptJobRecord]) -> PromptJobRecord:
         """Request a worker check once the store write settles, even on cancellation."""
         try:
             saved = await write
@@ -211,7 +214,7 @@ class PromptQueue:
         """Reject startup with unrouteable work, independent of the storage backend."""
         # Historical jobs remain readable without their agent. Only pending
         # work must resolve against the startup registry before dispatch.
-        filters = JobFilters(statuses=frozenset({PromptJob.STATUS["PENDING"]}))
+        filters = PromptStoreFilters(statuses=frozenset({"PENDING"}))
         missing: set[str] = set()
         before_id = None
         while True:
@@ -247,14 +250,14 @@ class PromptQueue:
             self._interrupt.set()
             self._logger.error("The execution actor halted unexpectedly (%s).", type(cause).__name__)
 
-    async def _claim_next(self) -> PromptJob | None:
+    async def _claim_next(self) -> PromptJobRecord | None:
         """Apply the claim guard and return the next job to the prompt agent."""
         self._settled.clear()
         try:
             async with self._transition:
                 if self._stop.is_set() or self._terminal_blockers:
                     return None
-                job = await PromptJob.claim_next(self._store)
+                job = await self._jobs.claim_next()
         except StoreUnavailable:
             if not self._claim_failed:
                 self._logger.error("The store is unavailable. Job claiming is paused.")
@@ -276,7 +279,7 @@ class PromptQueue:
 
     # Attempt execution and output
 
-    async def _run_attempt(self, job: PromptJob, run_prompt: RunPrompt) -> None:
+    async def _run_attempt(self, job: PromptJobRecord, run_prompt: RunPrompt) -> None:
         """Supervise the claimed job and save its result before requesting more work."""
         handler = self._agents.get(job.agent)
         if self._stop.is_set():
@@ -296,7 +299,7 @@ class PromptQueue:
         await self._finish(job, result)
         self.check_for_jobs()
 
-    async def _execute_attempt(self, job: PromptJob, run_prompt: RunPrompt) -> str | PromptJobError:
+    async def _execute_attempt(self, job: PromptJobRecord, run_prompt: RunPrompt) -> str | PromptJobError:
         """Supervise one runner and its output consumer through cleanup."""
         # The runner callback cannot await. A separate consumer drains its
         # queue, while the attempt owns cancellation and waits for cleanup.
@@ -353,14 +356,14 @@ class PromptQueue:
             output.close()
 
     async def _persist_output(
-        self, job: PromptJob, read_next: Callable[[], Awaitable[PromptOutputEvent | None]],
+        self, job: PromptJobRecord, read_next: Callable[[], Awaitable[PromptOutputEvent | None]],
     ) -> None:
         """Drain raw events, saving stdout before publishing or printing it."""
         while (event := await read_next()) is not None:
             if event.stream == "stdout":
                 # Persist before SSE or console delivery. Stderr goes
                 # only to the console and never enters the job preview.
-                saved = await job.append_output(self._store, event.chunk)
+                saved = await self._jobs.append_output(job, event.chunk)
                 if not saved:
                     raise StoreUnavailable("The attempt could not save its output.")
             for listener in tuple(self._output_listeners):
@@ -368,7 +371,7 @@ class PromptQueue:
 
     # Terminal persistence and store retries
 
-    async def _finish(self, job: PromptJob, result: str | PromptJobError) -> None:
+    async def _finish(self, job: PromptJobRecord, result: str | PromptJobError) -> None:
         """Save the outcome, retrying the write rather than rerunning the job."""
         reported = False
         while True:
@@ -392,14 +395,14 @@ class PromptQueue:
                     await self._stop.wait()
                 return
 
-    async def _save_terminal(self, job: PromptJob, result: str | PromptJobError) -> bool:
+    async def _save_terminal(self, job: PromptJobRecord, result: str | PromptJobError) -> bool:
         """Attempt the terminal write and update the barrier on new claims."""
         response = result if isinstance(result, str) else None
         error = result if isinstance(result, PromptJobError) else None
         key = (job.id, job.enqueue_sequence)
         async with self._transition:
             try:
-                saved = await job.finish(self._store, response=response, error=error)
+                saved = await self._jobs.finish(job, response=response, error=error)
             except StoreUnavailable:
                 self._terminal_blockers.add(key)
                 raise

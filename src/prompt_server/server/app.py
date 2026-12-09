@@ -22,16 +22,16 @@ from ..api.routes import (
     retry_prompt,
     submit_prompt,
 )
+from ..jobs.prompt_job_manager import PromptJobManager  # Bind job operations to the configured store.
 from ..queue.agents import Agent, register_handler  # Share handler registration rules with the queue.
 from ..queue.prompt_output import ConsoleSink, print_output  # Type and supply the console callback.
 from ..queue.prompt_queue import PromptQueue  # Own dispatch and the store lifecycle.
 from ..queue.prompt_queue_options import PromptQueueOptions  # Supply the queue's chunk and concurrency limits.
 from ..queue.runner.mock_runner import MockRunner  # Supply the credential-free runner profile.
 from ..queue.runner.prompt_runner import PromptRunner, Runner, RunnerFactory  # Build or inject a live runner.
-from ..storage.mock_store import MockStore  # Supply the default in-memory store.
-from ..storage.observed_store import ObservedPromptStore  # Share one committed-change boundary.
-from ..storage.sqlite import SQLitePromptStore  # Supply durable SQLite storage.
-from ..storage.store import PromptStore  # Type the store shared by jobs and the queue.
+from ..storage.stores.mock_store import MockStore  # Supply the default in-memory store.
+from ..storage.stores.sqlite_store import SQLitePromptStore  # Supply durable SQLite storage.
+from ..storage.prompt_store import PromptStore  # Type the store shared by jobs and the queue.
 # Validate server settings and keep the bearer token out of child processes.
 from .config import ConfigurationError, ServerSettings, child_environment, read_token, validate_settings
 
@@ -142,9 +142,9 @@ class PromptServer:
             """Make shared job services available only while the queue is running."""
             token = read_token(settings)
             runner = self._build_runner(settings)
-            store = ObservedPromptStore(self._build_store(), subscriber_capacity=sse.SUBSCRIBER_CAPACITY)
+            job_manager = PromptJobManager(self._build_store(), subscriber_capacity=sse.SUBSCRIBER_CAPACITY)
             queue = PromptQueue(
-                store, runner, options=PromptQueueOptions(
+                job_manager, runner, options=PromptQueueOptions(
                     runner_output_capacity=self._output_buffer_capacity,
                     max_concurrent_jobs=settings.max_concurrent_jobs,
                     max_prompt_bytes=settings.max_prompt_bytes,
@@ -155,7 +155,7 @@ class PromptServer:
             queue.listen_to_output(self._console_sink)
             await queue.start()
             # Do not publish HTTP dependencies until the queue can use the store.
-            app.state.observed_store = store
+            app.state.job_events = job_manager
             app.state.jobs = queue
             app.state.bearer_token = token
             try:
@@ -166,7 +166,7 @@ class PromptServer:
                     # The queue closes the shared store and its feed after the final writes.
                     await queue.stop(settings.shutdown_grace_ms)
                 finally:
-                    del app.state.observed_store
+                    del app.state.job_events
                     del app.state.jobs
 
         app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

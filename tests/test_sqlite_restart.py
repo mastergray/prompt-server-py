@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 from prompt_server import OutputSink, Runner
+from prompt_server.jobs.prompt_job_record import PromptJobRecord
 from prompt_server.server.config import ConfigurationError, ServerSettings, load_settings
 from prompt_server.storage.sqlite import SQLitePromptStore
-from prompt_server.storage.store import PromptStoreRecord, JobError, PromptStoreFilters
+from prompt_server.storage.store import JobError, PromptStoreFilters
 from tests.support import (
     TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit, until_status, wait,
 )
@@ -48,7 +49,7 @@ async def test_sqlite_is_wal_and_http_output_is_committed_before_console(tmp_pat
     runner = ControlledRunner()
     run = runner.script("persist", result="authoritative")
     observed = asyncio.Event()
-    receipts: list[PromptStoreRecord | None] = []
+    receipts: list[PromptJobRecord | None] = []
 
     async def console(job_id: int, event: object) -> None:
         async with SQLitePromptStore(path) as separate_reader:
@@ -74,7 +75,7 @@ async def test_sqlite_is_wal_and_http_output_is_committed_before_console(tmp_pat
         assert (await job_detail(restarted, job["id"]))["response"] == "authoritative"
 
 
-async def seed_interrupted(path: Path) -> tuple[PromptStoreRecord, PromptStoreRecord, PromptStoreRecord, PromptStoreRecord]:
+async def seed_interrupted(path: Path) -> tuple[PromptJobRecord, PromptJobRecord, PromptJobRecord, PromptJobRecord]:
     async with SQLitePromptStore(path) as store:
         done = await store.create("finished", agent="prompt")
         active = await store.claim_next()
@@ -159,7 +160,7 @@ async def test_retry_queue_position_and_attempt_guard_survive_reopening(tmp_path
         next_job = await reopened.claim_next()
         assert next_job is not None and next_job.id == second.id
         current = await reopened.claim_next()
-        assert current is not None and current.id == job.id and current.status == "PROCESSING"
+        assert current is not None and current.id == job.id and current.status_label == "PROCESSING"
         assert current.enqueue_sequence == retry.enqueue_sequence > second.enqueue_sequence
         assert not await reopened.append_response(job.id, attempt.enqueue_sequence, "stale")
         third = await reopened.create("third", agent="prompt")

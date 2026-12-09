@@ -14,11 +14,12 @@ import pytest
 from fastapi import FastAPI
 from starlette.types import Message
 
+from prompt_server.jobs.prompt_job_record import PromptJobRecord
 from prompt_server.api import sse
 from prompt_server.server.config import ServerSettings
 from prompt_server.server import PromptServer
 from prompt_server.storage.mock_store import MockStore
-from prompt_server.storage.store import PromptStoreRecord, StoreUnavailable
+from prompt_server.storage.store import StoreUnavailable
 from tests.support import (
     AUTH, TOKEN_ENV, ControlledRunner, failure, job_detail, make_server, submit, success, until_status, wait,
 )
@@ -236,7 +237,7 @@ async def test_commit_during_snapshot_read_is_delivered_after_the_snapshot() -> 
     class PauseSnapshot(MockStore):
         """Hold a snapshot after reading it so an output write can race subscription."""
 
-        async def get(self, job_id: int) -> PromptStoreRecord | None:
+        async def get(self, job_id: int) -> PromptJobRecord | None:
             """Return the captured snapshot only after the test releases the read."""
             saved = await super().get(job_id)
             if gate_reads and not read_begun.is_set():
@@ -334,5 +335,5 @@ async def test_shutdown_closes_a_pending_job_stream_without_claiming_the_job() -
             await stack.aclose()
             assert await stream.frame() is None
     saved = await store.get(pending)
-    assert saved is not None and saved.status == "PENDING"
+    assert saved is not None and saved.status_label == "PENDING"
     assert runner.calls == ["hold open"]

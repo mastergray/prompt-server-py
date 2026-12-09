@@ -9,8 +9,8 @@ import pytest
 from agent_proc import AgentContext, AgentProc
 from hive_queue import HIVE_QUEUE_CALLER, HiveQueueWorkerContext
 
+from prompt_server.jobs.prompt_job_record import PromptJobRecord
 from prompt_server.storage.mock_store import MockStore
-from prompt_server.storage.store import PromptStoreRecord
 from tests.support import ControlledRunner, job_detail, local_client, make_server, submit, success, until_status, wait
 
 pytestmark = pytest.mark.asyncio
@@ -63,7 +63,7 @@ async def test_submit_after_empty_result_is_not_lost_while_slot_is_released() ->
     class GatedEmptyStore(MockStore):
         """Pause the first empty result after the store lock is free."""
 
-        async def claim_next(self) -> PromptStoreRecord | None:
+        async def claim_next(self) -> PromptJobRecord | None:
             """Hold the empty snapshot so the next submission cannot be part of it."""
             job = await super().claim_next()
             if job is None and not empty_snapshot.is_set():
@@ -133,7 +133,7 @@ async def test_prompt_agent_consumes_the_wake_up_directly_and_tolerates_duplicat
     class ObservedStore(MockStore):
         """Record successful store claims and which actor made them."""
 
-        async def claim_next(self) -> PromptStoreRecord | None:
+        async def claim_next(self) -> PromptJobRecord | None:
             """Observe claims without substituting the store's FIFO logic."""
             job = await super().claim_next()
             if job is not None:

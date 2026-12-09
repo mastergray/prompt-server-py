@@ -3,7 +3,7 @@
 This candidate replaces the custom dispatcher with one queue worker.
 `PromptStore` remains the only job backlog. Hive Queue dispatches
 `CheckForWork` to the `prompt_agent` entry point without job IDs or
-prompt text. The entry point claims a `PromptJob` and invokes its
+prompt text. The entry point claims a `PromptJobRecord` and invokes its
 registered handler in the same slot.
 
 ## What changed
@@ -41,19 +41,22 @@ registered handler in the same slot.
 - `PromptServer` and `create_server()` accept configured `store=` and
   `runner=` instances. Explicit instances bypass legacy profile
   selection for that dependency.
-- `PromptQueue` opens and closes the store and manages state through
-  `PromptJob` operations. The separate `Jobs` implementation is gone.
+- `PromptQueue` controls startup and shutdown through the store-bound
+  `PromptJobManager`. Only the manager exposes job operations backed by
+  the store, including subscriptions for SSE. The old `Jobs`
+  implementation is gone.
   Built-in and custom routes continue to use `JobsDependency`.
   Startup recovers abandoned SQLite attempts before dispatch, and
   shutdown keeps the store available through the last terminal write.
-- Python job snapshots use integer status codes from `PromptJob.STATUS`
+- Python job snapshots use integer status codes from `PromptJobRecord.STATUS`
   and expose `job.status_label` for the text label. HTTP, SSE, and
   SQLite still use the same labels. The older `JobStatus.DONE` style
   import from `storage.store` remains available for code comparisons,
   but no longer refers to an enum.
-- `PromptJob` instances are mutable local records. A field assignment
-  does not persist anything. Both built-in stores return detached
-  records and apply changes through their guarded operations.
+- `PromptJobRecord` instances are mutable local records. A field assignment
+  does not persist anything. Both built-in stores return
+  normalized `PromptJobRecord` values and apply changes through their guarded
+  operations. No additional record-to-job conversion is required.
 - `MockStore` is the default in-memory store. A new instance starts
   empty. Reusing an instance across sequential lifespans retains its
   in-process history.
@@ -78,11 +81,13 @@ corresponding package path.
 | `prompt_server.agents` or `prompt_server.queue.runner_adapter` for runner types | `prompt_server.queue.runner.prompt_runner` |
 | `prompt_server.cli` | `prompt_server.server.cli` |
 | `prompt_server.config` | `prompt_server.server.config` |
-| `prompt_server.jobs` for `Jobs` | `prompt_server.jobs.service` |
+| `prompt_server.jobs` for `Jobs` | Use `JobsDependency` for routes. Server composition uses `PromptJobManager` internally. |
+| `prompt_server.jobs.prompt_job.PromptJob` | `prompt_server.jobs.prompt_job_record.PromptJobRecord` |
 | `prompt_server.server` for agent and route types | `prompt_server` for the public types, or the component that defines them |
-| `prompt_server.sqlite_store` | `prompt_server.storage.sqlite` |
+| `prompt_server.sqlite_store` or `prompt_server.storage.sqlite` | `prompt_server.storage.stores` for `SQLitePromptStore` |
+| `prompt_server.storage.mock_store` | `prompt_server.storage.stores` for `MockStore` |
 | `prompt_server.sse` | `prompt_server.api.sse` |
-| `prompt_server.store` | `prompt_server.storage.store` |
+| `prompt_server.store` or `prompt_server.storage.store` | `prompt_server.storage.prompt_store` for `PromptStore` and `StoreUnavailable` |
 | `prompt_server.worker` or `prompt_server.queue.dispatch` for `PromptQueue` | `prompt_server.queue.prompt_queue` |
 | `prompt_server.OutputEvent` | `prompt_server.PromptOutputEvent` |
 | Internal queue wake-up modules, including `prompt_queue_messages` | `CheckForWork` in `prompt_server.queue.agents.prompt_agent` |
@@ -108,8 +113,22 @@ server.agent("custom", handle)
 | --- | --- |
 | `runner_factory=build_runner` | Build the runner in your application and pass `runner=configured_runner`. |
 | `store_factory=build_store` | Pass `store=configured_store` without opening it first. |
-| `MemoryPromptStore` | Import `MockStore` from `prompt_server` or `prompt_server.storage.mock_store`. |
+| `MemoryPromptStore` | Import `MockStore` from `prompt_server` or `prompt_server.storage.stores`. |
 | Custom store | Implement the existing job operations plus async `start()` and `close()`. A durable store handles recovery in `start()`. |
+
+Custom stores return a detached `PromptJobRecord` from create, get, claim,
+cancel, and retry. Convert any persisted status label to an integer
+with `PromptJobRecord.STATUS` when constructing the job. Listing accepts
+label-based `PromptStoreFilters` and returns `PromptStorePage` with
+`PromptJobRecord` items and the next ID boundary. Custom routes using
+`JobsDependency` use those same query and result types. Attempt output
+and terminal writes still return a boolean. Import the store contract
+and listing types from `prompt_server.storage.prompt_store`. The
+`prompt_server.storage.store` compatibility module still exports
+`Job`, `JobFilters`, and `JobPage` as aliases. The previous
+`PromptJob` import points to the same `PromptJobRecord` class.
+The previous `storage.mock_store` and `storage.sqlite` imports also
+still work.
 
 The factory keywords remain available during this transition. Do not
 supply both an instance and its corresponding factory. The existing

@@ -127,7 +127,7 @@ async def test_live_runner_is_reaped_after_shutdown(tmp_path: Path, provider: st
 
     assert_reaped(pid)
     saved = await store.get(accepted["id"])
-    assert saved is not None and saved.status == "ERROR"
+    assert saved is not None and saved.status_label == "ERROR"
     assert saved.error is not None and saved.error.label == "PROMPT_INTERRUPTED"
 
 

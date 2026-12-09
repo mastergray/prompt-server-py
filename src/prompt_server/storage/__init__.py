@@ -1,1 +1,1 @@
-"""Job records, atomic transitions, and store implementations."""
+"""Shared persistence contract and concrete store backends."""

@@ -7,6 +7,10 @@ from dataclasses import dataclass  # Keep runtime limits immutable once configur
 class PromptQueueOptions:
     """Set independent limits on admission, per-attempt output, and concurrency."""
 
+    ###################
+    # Instance Fields #
+    ###################
+
     # Maximum number of runner chunks waiting to be processed per attempt:
     runner_output_capacity: int = 64
 

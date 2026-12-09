@@ -7,9 +7,10 @@ from contextlib import AsyncExitStack
 
 import pytest
 
+from prompt_server.jobs.prompt_job_record import PromptJobRecord
 from prompt_server.server.config import ConfigurationError
 from prompt_server.storage.mock_store import MockStore
-from prompt_server.storage.store import PromptStoreRecord, JobError
+from prompt_server.storage.store import JobError
 from tests.support import ControlledRunner, local_client, make_server, submit, until_status, wait
 
 
@@ -31,12 +32,12 @@ class RecordingStore(MockStore):
             await wait(self.start_gate)
         await super().start()
 
-    async def create(self, prompt: str, *, agent: str) -> PromptStoreRecord:
+    async def create(self, prompt: str, *, agent: str) -> PromptJobRecord:
         """Record HTTP submission on the same instance that claims jobs."""
         self.calls.append("create")
         return await super().create(prompt, agent=agent)
 
-    async def claim_next(self) -> PromptStoreRecord | None:
+    async def claim_next(self) -> PromptJobRecord | None:
         """Record a queue claim, including idle checks."""
         self.calls.append("claim")
         return await super().claim_next()
@@ -121,4 +122,4 @@ async def test_the_same_in_memory_store_can_be_reopened_and_retains_its_jobs() -
     assert restored["response"] == "remember"
     assert store.calls.count("start") == store.calls.count("close") == 2
     job = await store.get(accepted["id"])
-    assert job is not None and job.status == "DONE"
+    assert job is not None and job.status_label == "DONE"

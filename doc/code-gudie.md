@@ -50,20 +50,25 @@ not clear from the signature.
 Use the following section headings in this order. Omit empty sections.
 
 1. Class Fields
-2. Constructor
-3. Properties
-4. Public Instance Methods
-5. Private Instance Methods
-6. Class Methods
-7. Static Methods
+2. Instance Fields
+3. Constructor
+4. Properties
+5. Public Instance Methods
+6. Private Instance Methods
+7. Class Methods
+8. Static Methods
 
-Document instance fields where they are initialized, usually in the
-constructor. For a dataclass with generated initialization, document
-fields at their declarations. Put comments directly above the
-assignment or group they describe. Leave a blank line after the
-constructor docstring and between documented groups. Group related
-fields only when one comment can explain each one. Describe purpose,
-units, or the meaning of a flag rather than repeating its type.
+Use an **Instance Fields** section for per-instance fields declared in
+the class body, including dataclass fields. Keep shared fields, such as
+`ClassVar` declarations, under **Class Fields**. Fields declared only by
+assigning to `self` stay in the constructor. Do not repeat their
+declarations just to fill a section.
+
+Document each field directly above its declaration or assignment.
+Related fields may share a comment if it explains each one. Describe
+purpose, units, defaults, or what an absent value means when relevant.
+Leave a blank line after the constructor docstring and between
+documented groups.
 
 For example, this class documents which clock its deadline uses so
 readers know how to compare it.

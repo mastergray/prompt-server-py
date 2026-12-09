@@ -4,7 +4,7 @@ from dataclasses import is_dataclass
 
 import pytest
 
-from prompt_server.jobs.prompt_job import PromptJob
+from prompt_server.jobs.prompt_job_record import PromptJobRecord
 from prompt_server.storage.mock_store import MockStore
 from prompt_server.storage.sqlite import SQLitePromptStore
 from prompt_server.storage.store import PromptStoreFilters, PromptStorePage
@@ -22,8 +22,8 @@ async def test_manager_returns_normalized_jobs_and_the_store_page(backend, tmp_p
     try:
         first = await manager.create("first", agent="prompt")
         second = await manager.create("second", agent="prompt")
-        assert type(first) is PromptJob and is_dataclass(first)
-        assert type(await store.get(first.id)) is PromptJob
+        assert type(first) is PromptJobRecord and is_dataclass(first)
+        assert type(await store.get(first.id)) is PromptJobRecord
         first.prompt = "local edit"
         assert (await manager.get(first.id)).prompt == "first"
 
@@ -43,6 +43,7 @@ async def test_manager_returns_normalized_jobs_and_the_store_page(backend, tmp_p
 async def test_managers_isolate_stores_and_committed_changes():
     """Use identical job IDs without sharing data or output subscriptions."""
     from prompt_server.jobs.prompt_job_manager import PromptJobManager
+    from prompt_server.jobs.prompt_job_manager_event import PromptJobManagerEvent
 
     left, right = PromptJobManager(MockStore()), PromptJobManager(MockStore())
     await left.start()
@@ -58,7 +59,8 @@ async def test_managers_isolate_stores_and_committed_changes():
 
         active = await left.claim_next()
         assert active is not None and active.prompt == "left"
-        assert (await listener.get()).status == "PROCESSING"
+        event = await listener.get()
+        assert type(event) is PromptJobManagerEvent and event.status == "PROCESSING"
         assert await left.append_output(active, "committed")
         assert (await left.get(active.id)).response == (await listener.get()).chunk == "committed"
         left.unsubscribe(active.id, listener)

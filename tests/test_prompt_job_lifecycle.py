@@ -10,6 +10,7 @@ from inspect import signature
 import pytest
 
 from prompt_server import OutputSink, PromptOutputEvent, Runner, ServerSettings, create_server
+from prompt_server.jobs.prompt_job_manager import PromptJobManager
 from prompt_server.queue.prompt_queue import PromptQueue
 from prompt_server.storage.mock_store import MockStore
 from tests.support import TOKEN_ENV, ControlledRunner, local_client, submit, success, until_status, wait
@@ -17,11 +18,11 @@ from tests.support import TOKEN_ENV, ControlledRunner, local_client, submit, suc
 
 def test_prompt_agent_module_owns_the_payload_free_wake_up() -> None:
     """A wake-up names neither a job nor the text that will be run."""
-    from prompt_server.jobs.prompt_job import PromptJob
+    from prompt_server.jobs.prompt_job_record import PromptJobRecord
     from prompt_server.queue.agents.prompt_agent import CheckForWork
 
     assert CheckForWork.__module__ == "prompt_server.queue.agents.prompt_agent"
-    assert not hasattr(PromptJob, "check_for_work")
+    assert not hasattr(PromptJobRecord, "check_for_work")
     assert not fields(CheckForWork())
     assert find_spec("prompt_server.queue.prompt_queue_messages") is None
 
@@ -34,7 +35,7 @@ def test_queue_constructor_has_one_options_argument_and_no_observer_dependencies
     assert is_dataclass(PromptQueueOptions)
     settings = PromptQueueOptions()
     assert (settings.runner_output_capacity, settings.max_concurrent_jobs) == (64, 1)
-    assert set(signature(PromptQueue).parameters) == {"store", "runner", "options"}
+    assert set(signature(PromptQueue).parameters) == {"job_manager", "runner", "options"}
     assert callable(PromptQueue.check_for_jobs)
     assert not hasattr(prompt_queue, "_Outcome")
     assert not hasattr(prompt_queue, "_DispatchOnlyRunner")
@@ -77,7 +78,7 @@ async def test_queue_runs_without_console_or_sse_and_enforces_both_options() -> 
     started: set[str] = set()
     concurrently_running = asyncio.Event()
     queue = PromptQueue(
-        store, BurstRunner(),
+        PromptJobManager(store), BurstRunner(),
         options=PromptQueueOptions(max_concurrent_jobs=2, runner_output_capacity=1),
     )
     overflow = await store.create("overflow", agent="prompt")
@@ -87,7 +88,7 @@ async def test_queue_runs_without_console_or_sse_and_enforces_both_options() -> 
         await wait(concurrently_running)
         async with asyncio.timeout(3):
             while True:
-                failed, completed = await store.get(overflow.id), await store.get(normal.id)
+                failed, completed = await queue.read(overflow.id), await queue.read(normal.id)
                 if failed.status_label == "ERROR" and completed.status_label == "DONE":
                     break
                 await asyncio.sleep(0)
@@ -100,7 +101,7 @@ async def test_queue_runs_without_console_or_sse_and_enforces_both_options() -> 
 @pytest.mark.asyncio
 async def test_retried_job_never_receives_chunks_from_old_callback() -> None:
     """A retained producer callback cannot write through a later attempt."""
-    from prompt_server.jobs.prompt_job import PromptJob
+    from prompt_server.jobs.prompt_job_record import PromptJobRecord
 
     runner = ControlledRunner()
     first = runner.script("same job", error=RuntimeError("first attempt"))
@@ -131,7 +132,7 @@ async def test_retried_job_never_receives_chunks_from_old_callback() -> None:
         first.release()
         await until_status(client, job_id, "ERROR")
         failed = await store.get(job_id)
-        assert type(failed) is PromptJob
+        assert type(failed) is PromptJobRecord
 
         assert success(await client.post(f"/prompt/{job_id}/retry"), 202)["id"] == job_id
         await wait(second.before)

@@ -16,8 +16,8 @@ publication stay outside that execution path.
 | Component | Responsibility |
 | --- | --- |
 | HTTP routes and job dependency | Authenticate and validate requests. Use the queue's job operations through the existing `JobsDependency` interface. |
-| `PromptStore` | Own the authoritative pending backlog, FIFO claim order, job history, and atomic attempt transitions. Return normalized `PromptJob` data, not backend-specific rows. |
-| `PromptJob` | Carry the normalized data for one saved job. Hold no store reference and perform no I/O. |
+| `PromptStore` | Own the authoritative pending backlog, FIFO claim order, job history, and atomic attempt transitions. Return normalized `PromptJobRecord` data, not backend-specific rows. |
+| `PromptJobRecord` | Carry the normalized data for one saved job. Hold no store reference and perform no I/O. |
 | `PromptJobManager` | Hold the configured store privately and expose job reads, transitions, lifecycle, and observation. Do not schedule execution. |
 | `PromptQueue` | Manage jobs through `PromptJobManager`, validate handler assignments, own admission and the attempt lifecycle, and send `CheckForWork` after committed submissions and retries. |
 | `PromptAgent` | Claim the next job on wake-up, then run its stored prompt with the runner bound by Agent Proc or invoke its explicitly registered handler in the same slot. |
@@ -31,32 +31,32 @@ recipient without maintaining a separate list of agent names.
 There is no control queue and no separate HTTP control actor. Do not
 change or fork Hive Queue or Agent Proc.
 
-## PromptJob lifecycle
+## PromptJobRecord lifecycle
 
-`PromptJob` is a backend-neutral dataclass in `jobs/prompt_job.py`.
+`PromptJobRecord` is a backend-neutral dataclass in `jobs/prompt_job_record.py`.
 It contains the stable ID, original prompt, assigned agent, status,
 response, optional error, timestamps, and enqueue sequence. A job is
 a detached value, so local edits cannot change persisted state. It has
-no store reference or persistence methods. Do not add a separate
-`PromptJobRecord` or `PromptStoreRecord` with the same fields.
+no store reference or persistence methods. Use this one job data shape throughout. Do not add a separate
+`PromptStoreRecord` or a second job model with the same fields.
 
 The enqueue sequence determines FIFO position and identifies the
 current attempt. A manual retry keeps the ID and assigns a new sequence.
 
-`PromptJob.STATUS` maps status labels to integer codes. Use
+`PromptJobRecord.STATUS` maps status labels to integer codes. Use
 `ERROR = -1`, `PENDING = 0`, `PROCESSING = 1`, `DONE = 2`, and
 `CANCELLED = 3`. Store the code on the Python snapshot and use a
 stable label in store filters. Keep labels in HTTP, SSE, SQLite,
 and HTTP cursor fingerprints. There is no separate
 `JobStatus` type.
 
-1. **Submit.** HTTP asks the queue to enqueue a pending `PromptJob`
+1. **Submit.** HTTP asks the queue to enqueue a pending `PromptJobRecord`
    before returning `202 Accepted`. After the write, the queue sends
    `CheckForWork`. A successful explicit retry sends the same wake-up.
 2. **Claim.** `PromptAgent.worker` receives the wake-up and initiates
    the claim through the queue and `PromptJobManager.claim_next()`.
    The store atomically marks the oldest pending job `PROCESSING`
-   and returns the normalized `PromptJob`. If none is available,
+   and returns the normalized `PromptJobRecord`. If none is available,
    the agent releases
    the slot without sending another wake-up.
 3. **Run the prompt.** The agent reads `job.prompt` from the claimed
@@ -78,29 +78,34 @@ between workers.
 
 ### PromptJobManager and persistence
 
+Define the shared contract in `storage/prompt_store.py`. Keep concrete
+backends in `storage/stores/`, with separate modules for the mock and
+SQLite stores.
+
 Construct one `PromptJobManager(store)` per built server. It holds the
 configured `PromptStore` privately. Do not bind the store on a class
 variable or attach it to individual jobs. Give the queue the manager,
 not the store. Built-in and custom routes use `JobsDependency`, the
 FastAPI dependency for the app's queue-facing job operations. SSE
 subscribes through `PromptJobManager`. The subscription returns a
-`PromptJob` snapshot and, for a nonterminal job, a feed of committed
+`PromptJobRecord` snapshot and, for a nonterminal job, a feed of committed
 `PromptJobManagerEvent` values.
 
 Use manager methods for `create`, `get`, `list_jobs`, `claim_next`,
 `append_output`, `finish`, `cancel`, and `retry`. The store still
 performs atomic transitions and resolves races such as claim versus
 cancel. Append and terminal writes pass the claimed job's ID and
-attempt sequence and return whether the write succeeded. The manager
+attempt sequence and return a boolean rather than rereading a record.
+A false result means the write did not apply to the active attempt. The manager
 does not expose a generic save method, choose a store backend, or wake
 the worker.
 
-Each store normalizes its backend data to `PromptJob` before returning
+Each store normalizes its backend data to `PromptJobRecord` before returning
 it. SQLite translates its saved status labels to integer job codes.
 The mock store returns the same detached job shape. Create, get,
 claim, cancel, and retry use that shared shape, with `None` for a
-missing lookup or an empty claim. There is no additional
-`PromptJob.from_record()` projection. The normalization does not change
+missing lookup or an empty claim. The manager passes those records
+through without converting them into another job model. The normalization does not change
 persisted labels, the SQLite schema, or HTTP and SSE formats.
 
 ### List jobs
@@ -108,7 +113,7 @@ persisted labels, the SQLite schema, or HTTP and SSE formats.
 `PromptJobManager.list_jobs()` takes `PromptStoreFilters`, `limit`,
 and an optional exclusive `before_id`. The store applies the label-based
 filters, ordering, and page limit. It returns the single
-`PromptStorePage` containing `PromptJob` items and `next_before_id`.
+`PromptStorePage` containing `PromptJobRecord` items and `next_before_id`.
 The manager passes the page through without constructing another page
 or returning a tuple. Remove `PromptJobFilters` and `PromptJobPage`.
 The HTTP route renders the items with its response model and handles
@@ -171,8 +176,8 @@ context provides the bound runner and the slot controls. The only
 supported message payload is `CheckForWork`, defined next to the worker in
 `agents/prompt_agent.py`. The queue creates `CheckForWork()` directly
 at startup and when `check_for_jobs()` schedules a wake-up. No job
-instance or `PromptJob` factory is involved. The worker initiates the
-claim and gets the prompt text from the returned `PromptJob`, not
+instance or `PromptJobRecord` factory is involved. The worker initiates the
+claim and gets the prompt text from the returned `PromptJobRecord`, not
 from the message.
 It runs the built-in prompt through the context runner directly in
 that slot. Do not add a separate `process_prompt` method, a separate
@@ -227,7 +232,7 @@ running a job during construction or `.build()`. Listener settings,
 authentication, and execution limits remain server settings.
 
 If no store or legacy store profile is supplied, use a new `MockStore` from
-`storage/mock_store.py`. It is an in-memory `PromptStore` that implements
+`storage/stores/mock_store.py`. It is an in-memory `PromptStore` that implements
 the same job operations, FIFO claims, and attempt guards as a durable
 store. It needs no external I/O and does not persist across process
 restarts. The store default does not select a runner.
@@ -362,7 +367,7 @@ runner output or changes job status through operations such as
 cancellation. Failed or rejected writes do not produce events.
 
 SSE subscribes to that feed by job ID, not to
-`PromptJob` itself or to `on_prompt_output`. The record stays passive.
+`PromptJobRecord` itself or to `on_prompt_output`. The record stays passive.
 SSE never reads the raw buffer, and the queue does not build SSE
 frames, manage job subscriptions, or depend on the HTTP streaming
 adapter. Keep the snapshot and subscription boundary intact so a
@@ -419,7 +424,7 @@ operator diagnostics, not for constructing a job's saved error.
 job operations. Store the integer in its `code` field and keep a
 client-safe `message`. Define a `PromptJobError.CODE` class dictionary
 that maps stable labels to positive integers, following the pattern of
-`PromptJob.STATUS`. Error identifiers are independent of job statuses
+`PromptJobRecord.STATUS`. Error identifiers are independent of job statuses
 and HTTP status codes.
 
 | Error label | Integer code | Current use |
@@ -577,7 +582,7 @@ previously interrupted attempt.
     saved on retry without running the handler again.
 13. Verify routes, the queue, and SSE use job-facing operations without
     holding a store reference. Verify both stores return normalized
-    `PromptJob` data and a single page type, preserving label-based filters
+    `PromptJobRecord` data and a single page type, preserving label-based filters
     and pagination boundaries.
     Verify attempt writes use the snapshot's ID and
     sequence, and neither a stale snapshot nor a competing cancellation

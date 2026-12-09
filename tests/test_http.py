@@ -14,9 +14,10 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from starlette.types import Message, Receive, Scope, Send
 
+from prompt_server.jobs.prompt_job_record import PromptJobRecord
 from prompt_server.server.config import ServerSettings
 from prompt_server.storage.mock_store import MockStore
-from prompt_server.storage.store import PromptStoreRecord, StoreUnavailable
+from prompt_server.storage.store import StoreUnavailable
 from tests.support import (
     AUTH, TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit,
     success, until_status, wait,
@@ -295,7 +296,7 @@ async def test_unavailable_store_does_not_acknowledge_submission() -> None:
     class Unavailable(MockStore):
         """Simulate a store that cannot persist submitted jobs."""
 
-        async def create(self, prompt: str, *, agent: str) -> PromptStoreRecord:
+        async def create(self, prompt: str, *, agent: str) -> PromptJobRecord:
             """Fail the write with a diagnostic that must stay out of HTTP responses."""
             raise StoreUnavailable("sensitive diagnostics")
 

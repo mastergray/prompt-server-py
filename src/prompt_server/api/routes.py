@@ -21,8 +21,10 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..jobs.prompt_job_error import PromptJobError  # Use a stable job error for failures and rejections.
-from ..jobs.prompt_job import PromptJob
-from ..storage.store import JobFilters, JobPage, StoreUnavailable
+from ..jobs.prompt_job_record import PromptJobRecord  # Serialize normalized job records without querying storage.
+from ..storage.prompt_store_filters import PromptStoreFilters  # Specify jobs to list.
+from ..storage.prompt_store_page import PromptStorePage  # Type paginated job results.
+from ..storage.prompt_store import StoreUnavailable
 
 _RFC3339 = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
@@ -40,23 +42,23 @@ _OPERATION_STATUS = {
 class JobService(Protocol):
     """Queue job operations exposed to built-in and custom routes."""
 
-    async def submit(self, *, agent: str, prompt: str) -> PromptJob:
+    async def submit(self, *, agent: str, prompt: str) -> PromptJobRecord:
         """Queue a job for the named agent and return its initial state."""
         ...
 
-    async def read(self, job_id: int) -> PromptJob:
+    async def read(self, job_id: int) -> PromptJobRecord:
         """Return the current state of an existing job."""
         ...
 
-    async def list_jobs(self, *, filters: JobFilters, limit: int, before_id: int | None) -> JobPage:
+    async def list_jobs(self, *, filters: PromptStoreFilters, limit: int, before_id: int | None) -> PromptStorePage:
         """Return one filtered page of jobs, newest first."""
         ...
 
-    async def cancel(self, job_id: int) -> PromptJob:
+    async def cancel(self, job_id: int) -> PromptJobRecord:
         """Cancel a pending job before its agent starts."""
         ...
 
-    async def retry(self, job_id: int) -> PromptJob:
+    async def retry(self, job_id: int) -> PromptJobRecord:
         """Requeue a failed job under its original ID."""
         ...
 
@@ -202,7 +204,7 @@ async def list_prompts(request: Request, jobs: JobsDependency) -> JobResponse:
     })
 
 
-def serialize_job(job: PromptJob, *, metadata_only: bool = False) -> dict[str, object]:
+def serialize_job(job: PromptJobRecord, *, metadata_only: bool = False) -> dict[str, object]:
     """Project a stored job to a public detail or list item."""
     fields: dict[str, object] = {
         "id": job.id, "status": job.status_label, "created_at": job.created_at.isoformat(),
@@ -215,7 +217,7 @@ def serialize_job(job: PromptJob, *, metadata_only: bool = False) -> dict[str, o
     return fields
 
 
-def _read_query(params: QueryParams) -> tuple[JobFilters, int, int | None]:
+def _read_query(params: QueryParams) -> tuple[PromptStoreFilters, int, int | None]:
     def single(name: str) -> str | None:
         values = params.getlist(name)
         if len(values) > 1 or (values and not values[0]):
@@ -226,8 +228,11 @@ def _read_query(params: QueryParams) -> tuple[JobFilters, int, int | None]:
         limit_value = single("limit") or "50"
         if not _DIGITS.fullmatch(limit_value) or not 1 <= (limit := int(limit_value)) <= 200:
             raise ValueError
-        filters = JobFilters(
-            statuses=frozenset(PromptJob.STATUS[item] for item in params.getlist("status")),
+        statuses = frozenset(params.getlist("status"))
+        if not statuses.issubset(PromptJobRecord.STATUS):
+            raise ValueError
+        filters = PromptStoreFilters(
+            statuses=statuses,
             error_code=single("error_code"),
             created_from=_timestamp(single("created_from")),
             created_before=_timestamp(single("created_before")),
@@ -249,23 +254,23 @@ def _timestamp(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value.upper()).astimezone(UTC)
 
 
-def _filter_digest(filters: JobFilters) -> str:
+def _filter_digest(filters: PromptStoreFilters) -> str:
     data = json.dumps([
-        sorted(PromptJob.label_for_status(code) for code in filters.statuses), filters.error_code,
+        sorted(filters.statuses), filters.error_code,
         filters.created_from.isoformat() if filters.created_from else None,
         filters.created_before.isoformat() if filters.created_before else None,
     ], ensure_ascii=True)
     return hashlib.sha256(data.encode("ascii")).hexdigest()
 
 
-def _encode_cursor(job_id: int, filters: JobFilters) -> str:
+def _encode_cursor(job_id: int, filters: PromptStoreFilters) -> str:
     # Use a stable ID instead of a row offset so new jobs and retries don't
     # shift the boundary. The filter digest binds the cursor to its query.
     payload = f"1:{job_id}:{_filter_digest(filters)}"
     return base64.urlsafe_b64encode(payload.encode("ascii")).decode("ascii").rstrip("=")
 
 
-def _decode_cursor(cursor: str, filters: JobFilters) -> int:
+def _decode_cursor(cursor: str, filters: PromptStoreFilters) -> int:
     if len(cursor) > 128:
         raise ValueError
     raw = base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
