@@ -6,7 +6,7 @@ import asyncio
 from contextvars import ContextVar
 
 import pytest
-from agent_proc import AgentProc
+from agent_proc import AgentContext, AgentProc
 from hive_queue import HIVE_QUEUE_CALLER, HiveQueueWorkerContext
 
 from prompt_server.storage.mock_store import MockStore
@@ -100,6 +100,18 @@ async def test_prompt_agent_consumes_the_wake_up_directly_and_tolerates_duplicat
     idle = asyncio.Event()
     current_actor: ContextVar[str | None] = ContextVar("execution_actor", default=None)
     register = AgentProc.worker
+    runner_bindings: list[tuple[str, str]] = []
+    register_agent = AgentProc.agent
+
+    def observe_agent(proc: AgentProc, agent_id: str, runner_id: str, fn) -> AgentProc:
+        """Record the registered runner and observe the native delivery context."""
+        runner_bindings.append((agent_id, runner_id))
+
+        async def observed(ctx: AgentContext) -> None:
+            assert ctx.runner is proc.runners[runner_id]
+            await fn(ctx)
+
+        return register_agent(proc, agent_id, runner_id, observed)
 
     def observe_worker(proc: AgentProc, agent_id: str, fn) -> AgentProc:
         """Wrap the registered callback without replacing Agent Proc scheduling."""
@@ -128,6 +140,7 @@ async def test_prompt_agent_consumes_the_wake_up_directly_and_tolerates_duplicat
                 claims.append((job.id, current_actor.get()))
             return job
 
+    monkeypatch.setattr(AgentProc, "agent", observe_agent)
     monkeypatch.setattr(AgentProc, "worker", observe_worker)
     runner = ControlledRunner()
     held = runner.script("one stored attempt")
@@ -135,7 +148,9 @@ async def test_prompt_agent_consumes_the_wake_up_directly_and_tolerates_duplicat
         assert len(registered) == 1, "Expected a single registered queue entry point"
         proc, actor_id = registered[0]
         await wait(idle)
-        assert actor_id == "prompt_agent" and not proc.runners
+        assert actor_id == "prompt_agent" and len(proc.runners) == 1
+        assert runner_bindings == [(actor_id, next(iter(proc.runners)))]
+        assert proc.pending_count == 0
         assert proc.concurrent and proc.concurrency == 1
         assert not claims and not runner.calls
         assert [ctx.task.data for ctx in delivered] == [PromptJob.check_for_work()]

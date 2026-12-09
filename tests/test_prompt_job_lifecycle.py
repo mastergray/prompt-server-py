@@ -34,6 +34,7 @@ def test_queue_constructor_has_one_options_argument_and_no_observer_dependencies
     settings = PromptQueueOptions()
     assert (settings.runner_output_capacity, settings.max_concurrent_jobs) == (64, 1)
     assert set(signature(PromptQueue).parameters) == {"store", "runner", "options"}
+    assert callable(PromptQueue.check_for_jobs)
     assert not hasattr(prompt_queue, "_Outcome")
     assert not hasattr(prompt_queue, "_DispatchOnlyRunner")
 

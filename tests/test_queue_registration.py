@@ -9,10 +9,12 @@ from typing import cast
 
 import httpx
 import pytest
-from agent_proc import AgentProc, AgentProcConfig
-from hive_queue import HiveQueueWorkerContext
+from agent_proc import (
+    AgentContext, AgentProc, AgentProcConfig, LLMRunner, LLMRunnerConfig,
+    LLMRunnerOutputEvent, LLMRunnerResult, LLMRunnerRunConfig,
+)
 
-from prompt_server import OutputSink, PromptServer, Runner, ServerSettings, create_server
+from prompt_server import OutputSink, PromptOutputEvent, PromptServer, Runner, ServerSettings, create_server
 from prompt_server.api.routes import read_prompt, submit_prompt
 from prompt_server.jobs.prompt_job import PromptJob
 from prompt_server.queue.agents.prompt_agent import PromptAgent
@@ -24,48 +26,84 @@ from tests.support import AUTH, TOKEN_ENV, ControlledRunner, failure, submit, un
 from tests.test_composition import first_route, second_route
 
 
+async def echo_prompt(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
+    """Use the configured runner in tests for explicitly registered handlers."""
+    return await runner.run(prompt, emit=emit)
+
+
 @pytest.mark.asyncio
-async def test_prompt_agent_class_binds_its_worker_by_declared_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each binding uses its own callbacks without reading the AgentProc environment."""
-    bound: list[tuple[AgentProc, str, Callable[[HiveQueueWorkerContext], Awaitable[None]]]] = []
-    register_worker = AgentProc.worker
+async def test_prompt_agent_claims_and_runs_with_the_runner_bound_by_agent_proc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise the class agent with a real AgentProc binding and a native test runner."""
+    bindings: list[tuple[AgentProc, str, str]] = []
+    contexts: list[AgentContext] = []
+    bind_agent = AgentProc.agent
 
     def capture(
-        proc: AgentProc, name: str, worker: Callable[[HiveQueueWorkerContext], Awaitable[None]],
+        proc: AgentProc, agent_id: str, runner_id: str, worker: Callable[[AgentContext], Awaitable[None]],
     ) -> AgentProc:
-        """Observe the registration without replacing the scheduler."""
-        bound.append((proc, name, worker))
-        return register_worker(proc, name, worker)
+        """Observe the actual runner binding and the contexts it produces."""
+        bindings.append((proc, agent_id, runner_id))
 
-    monkeypatch.setattr(AgentProc, "worker", capture)
-    first, second = (AgentProc(AgentProcConfig(concurrent=True, env=object())) for _ in range(2))
+        async def invoke(context: AgentContext) -> None:
+            contexts.append(context)
+            await worker(context)
+
+        return bind_agent(proc, agent_id, runner_id, invoke)
+
+    class RecordingRunner(LLMRunner):
+        """Capture the prompt and emit one native stream event."""
+
+        async def run(self, prompt: str, config: LLMRunnerRunConfig | None = None) -> LLMRunnerResult:
+            assert proc.in_flight == 1
+            assert config is not None and config.on_stream is not None
+            calls.append(prompt)
+            config.on_stream(LLMRunnerOutputEvent(source="test", stream="stdout", chunk="preview"))
+            return LLMRunnerResult("final response", "")
+
+    monkeypatch.setattr(AgentProc, "agent", capture)
+    proc = AgentProc(AgentProcConfig(concurrent=True, env=object()))
+    native_runner = RecordingRunner(LLMRunnerConfig(command="not-used"))
+    proc.runner("registered-runner", native_runner)
+    store = MockStore()
+    job = await store.create("text from storage", agent="prompt")
     calls: list[str] = []
-    first_released, second_released = asyncio.Event(), asyncio.Event()
+    events: list[PromptOutputEvent] = []
+    responses: list[str] = []
+    released = asyncio.Event()
 
-    async def run_first() -> None:
-        calls.append("first")
+    async def claim_next() -> PromptJob | None:
+        assert proc.in_flight == 1
+        return await store.claim_next()
 
-    async def run_second() -> None:
-        calls.append("second")
+    async def run_attempt(claimed: PromptJob, run: Callable[[OutputSink], Awaitable[str]]) -> None:
+        assert claimed.id == job.id and claimed.status == "PROCESSING"
+        responses.append(await run(events.append))
 
-    PromptAgent.registerTo(first, run_next=run_first, slot_released=first_released.set)
-    PromptAgent.registerTo(second, run_next=run_second, slot_released=second_released.set)
-
-    assert PromptAgent.AGENT_ID == "prompt_agent"
+    PromptAgent.registerTo(
+        proc, "registered-runner", claim_next=claim_next, run_attempt=run_attempt, slot_released=released.set,
+    )
     assert isinstance(PromptAgent.__dict__["registerTo"], classmethod)
     assert isinstance(PromptAgent.__dict__["worker"], classmethod)
-    assert [(proc, name) for proc, name, _ in bound] == [
-        (first, PromptAgent.AGENT_ID), (second, PromptAgent.AGENT_ID),
-    ]
-    assert not first.runners and not second.runners
+    assert bindings == [(proc, PromptAgent.AGENT_ID, "registered-runner")]
     try:
-        await first.start(PromptAgent.AGENT_ID, PromptJob.check_for_work())
-        await second.start(PromptAgent.AGENT_ID, object())
-        await asyncio.gather(wait(first_released), wait(second_released))
-        assert calls == ["first"]
-        assert first.in_flight == second.in_flight == 0
+        await proc.start(PromptAgent.AGENT_ID, object())
+        await wait(released)
+        assert calls == []
+        saved = await store.get(job.id)
+        assert saved is not None and saved.status == "PENDING"
+
+        released.clear()
+        proc.send(PromptAgent.AGENT_ID, PromptJob.check_for_work())
+        await wait(released)
+        assert contexts[-1].runner is native_runner
+        assert calls == ["text from storage"]
+        assert events == [PromptOutputEvent("stdout", "preview")]
+        assert responses == ["final response"]
+        assert proc.in_flight == proc.pending_count == 0
     finally:
-        await asyncio.gather(first.halt(None), second.halt(None))
+        await proc.halt(None)
 
 
 @pytest.mark.parametrize("name", ["", " padded ", None])
@@ -73,7 +111,7 @@ def test_queue_rejects_invalid_handler_names(name: str) -> None:
     """Reject invalid names at the queue boundary before the store starts."""
     queue = PromptQueue(MockStore(), ControlledRunner())
     with pytest.raises(ConfigurationError, match="Agent names"):
-        queue.agent(name, PromptAgent.process_prompt)
+        queue.agent(name, echo_prompt)
 
 
 def test_queue_registers_handlers_explicitly_and_rejects_duplicates_and_sync() -> None:
@@ -81,10 +119,10 @@ def test_queue_registers_handlers_explicitly_and_rejects_duplicates_and_sync() -
     queue = PromptQueue(MockStore(), ControlledRunner())
     assert queue.is_agent_registered("prompt")
     assert not queue.is_agent_registered("custom")
-    assert queue.agent("custom", PromptAgent.process_prompt) is queue
+    assert queue.agent("custom", echo_prompt) is queue
     assert queue.is_agent_registered("custom")
     with pytest.raises(ConfigurationError, match="already registered"):
-        queue.agent("custom", PromptAgent.process_prompt)
+        queue.agent("custom", echo_prompt)
 
     def synchronous(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
         return prompt
@@ -112,7 +150,7 @@ async def test_queue_freezes_registration_before_awaiting_store_start() -> None:
     try:
         await wait(entered)
         with pytest.raises(ConfigurationError, match="startup"):
-            queue.agent("late", PromptAgent.process_prompt)
+            queue.agent("late", echo_prompt)
     finally:
         release.set()
         with pytest.raises(ConfigurationError, match=r"(?i)pending jobs.*late"):
