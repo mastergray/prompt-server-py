@@ -1,8 +1,8 @@
 # Prompt Server for Python — direct composition roadmap
 
-**Status** — Draft for discussion after RC.2. The
-[direct composition spec](spec-rc3.md) records the target design and open
-decisions. No implementation or release date is committed.
+**Status** — Follow-on to RC.2. The
+[direct composition spec](spec-rc3.md) records the target design and
+transition from RC.2. No release date is committed.
 
 For each implementation milestone, commit the new acceptance tests first.
 Commit the implementation separately after those tests and the relevant
@@ -55,12 +55,16 @@ and attempt fencing.
 
 ## 4.2. Direct store and runner composition
 
-Settle the Python runner default and legacy factory migration before
-implementing this step. Refactor `PromptServer` to accept configured
+**Status** — Complete. Tests landed in `e0c0b9f` before implementation.
+Both the new constructor path and the existing compatibility paths
+passed the local and Docker regression tests.
+
+Refactor `PromptServer` to accept configured
 `PromptStore` and `Runner` instances, and update the `create_server()`
 helper to forward them. Keep agent handlers registered in Python.
 Keep `ServerSettings` focused on server concerns rather than making
-it responsible for constructing dependencies.
+it responsible for constructing explicitly supplied dependencies.
+Retain the RC.2 factory and settings paths during the transition.
 
 `PromptRunner` and `MockRunner` remain concrete implementations of
 `Runner`. Their execution behavior does not need a refactor. Custom

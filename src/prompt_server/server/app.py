@@ -51,18 +51,26 @@ class PromptServer:
         self,
         settings: ServerSettings,
         *,
+        store: PromptStore | None = None,
+        runner: Runner | None = None,
         runner_factory: RunnerFactory | None = None,
         store_factory: StoreFactory | None = None,
         console_sink: ConsoleSink | None = None,
         output_buffer_capacity: int = 64,
     ) -> None:
-        """Initialize the server configuration and an empty agent and route registry."""
+        """Bind configured dependencies without opening them or registering routes."""
+        if store is not None and store_factory is not None:
+            raise ConfigurationError("Pass either store or store_factory, not both.")
+        if runner is not None and runner_factory is not None:
+            raise ConfigurationError("Pass either runner or runner_factory, not both.")
         if (
             not isinstance(output_buffer_capacity, int) or isinstance(output_buffer_capacity, bool)
             or output_buffer_capacity < 1
         ):
             raise ConfigurationError("The output buffer capacity must be positive.")
         self._settings = settings
+        self._configured_store = store
+        self._configured_runner = runner
         self._runner_factory = runner_factory
         self._store_factory = store_factory
         self._console_sink = console_sink or print_output
@@ -120,7 +128,11 @@ class PromptServer:
     def build(self) -> FastAPI:
         """Create a FastAPI app without opening a listening socket."""
         settings = self._settings
-        validate_settings(settings)
+        validate_settings(
+            settings,
+            use_store_profile=self._configured_store is None,
+            use_runner_profile=self._configured_runner is None,
+        )
         # A built app gets a fixed registry. Handlers run only for claimed jobs.
         agents = dict(self._agents)
 
@@ -180,7 +192,9 @@ class PromptServer:
     ############################
 
     def _build_runner(self, settings: ServerSettings) -> Runner:
-        """Create the injected runner or the requested live or mock profile."""
+        """Use the configured runner, falling back to the legacy startup path."""
+        if self._configured_runner is not None:
+            return self._configured_runner
         if self._runner_factory is not None:
             return self._runner_factory(settings.runner, child_environment(settings))
         if settings.runner.provider == "mock":
@@ -188,7 +202,9 @@ class PromptServer:
         return PromptRunner(settings.runner, child_environment(settings))
 
     def _build_store(self) -> PromptStore:
-        """Select an unopened store for the queue to start."""
+        """Use the configured store or select an unopened legacy default."""
+        if self._configured_store is not None:
+            return self._configured_store
         if self._store_factory is not None:
             return self._store_factory()
         if self._settings.store_backend == "memory":
@@ -219,15 +235,17 @@ class _Route:
 def create_server(
     settings: ServerSettings,
     *,
+    store: PromptStore | None = None,
+    runner: Runner | None = None,
     runner_factory: RunnerFactory | None = None,
     store_factory: StoreFactory | None = None,
     console_sink: ConsoleSink | None = None,
     output_buffer_capacity: int = 64,
 ) -> PromptServer:
-    """Compose the built-in prompt routes and agent."""
+    """Compose the built-in prompt routes and agent with optional instances."""
     return (
         PromptServer(
-            settings, runner_factory=runner_factory, store_factory=store_factory,
+            settings, store=store, runner=runner, runner_factory=runner_factory, store_factory=store_factory,
             console_sink=console_sink, output_buffer_capacity=output_buffer_capacity,
         )
         .agent("prompt", prompt_agent)

@@ -1,7 +1,7 @@
 # Prompt Server for Python — direct composition draft
 
-**Status** — Proposed follow-on to RC.2, with RC.3 as a working name.
-This draft leaves the qualified [RC.2 spec](spec-rc2.md) unchanged.
+**Status** — Follow-on to RC.2, with RC.3 as a working name. The
+qualified [RC.2 spec](spec-rc2.md) is unchanged.
 
 ## Compose the server with instances
 
@@ -18,7 +18,7 @@ server wires these instances into the app without opening the store or
 running a job during construction or `.build()`. Listener settings,
 authentication, and execution limits remain server settings.
 
-If no store is supplied, use a new `MockStore` from
+If no store or legacy store profile is supplied, use a new `MockStore` from
 `storage/mock_store.py`. It is an in-memory `PromptStore` that implements
 the same job operations, FIFO claims, and attempt guards as a durable
 store. It needs no external I/O and does not persist across process
@@ -30,6 +30,17 @@ scope of this draft. It does not change existing RC.2 JSON behavior.
 
 Keep Claude, Codex, and mock runner support. Provider setup must still
 keep the server's bearer token out of the child environment.
+
+### Transition from RC.2
+
+`create_server()` accepts the same instances and forwards them to
+`PromptServer`. For one transition, retain `runner_factory`,
+`store_factory`, and the existing settings-based defaults for callers
+that do not supply an instance. The default live profile remains
+Claude Sonnet. Do not pass both a runner and its factory, or both a
+store and its factory. An explicit instance bypasses that dependency's
+legacy profile selection. The caller remains responsible for configuring
+any runner instance it supplies.
 
 ## One store, one lifecycle owner
 
@@ -69,15 +80,6 @@ agent handler signature, and FIFO claim behavior. Agent Proc's worker
 context remains internal, and the `JobError` constructors are unrelated
 to dependency injection. Multiple processes sharing a store and changes
 to output buffering are out of scope.
-
-## Open decisions
-
-- **Python runner default.** Require `runner=` in direct Python
-  composition, or provide a default there as well? Requiring an
-  instance leaves provider selection to the application or launcher.
-- **Migration.** Remove `runner_factory` and `store_factory` in this
-  candidate, or retain them for one transition? In either case, document
-  how to migrate Python callers and how the built-in-route helper fits.
 
 ## Future Considerations
 

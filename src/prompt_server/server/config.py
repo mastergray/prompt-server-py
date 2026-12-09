@@ -1,13 +1,14 @@
 """Startup configuration for the local Prompt Server."""
 
+# Keep configuration annotations separate from validation.
 from __future__ import annotations
 
-import json
-import os
-from collections.abc import Mapping
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import cast
+import json  # Parse the existing CLI settings format.
+import os  # Read the server token and form the live runner environment.
+from collections.abc import Mapping  # Accept validated environment mappings.
+from dataclasses import dataclass, field  # Represent immutable startup settings and defaults.
+from pathlib import Path  # Resolve paths relative to the configuration file.
+from typing import cast  # Narrow the environment type after validation.
 
 
 class ConfigurationError(ValueError):
@@ -26,6 +27,10 @@ class RunnerSettings:
     max_buffer_bytes: int = 1_048_576
     command: str | None = None
 
+    ###########################
+    # Public Instance Methods #
+    ###########################
+
     def __post_init__(self) -> None:
         """Fill in provider defaults without overriding explicit command or model settings."""
         # Apply the same provider defaults to JSON and programmatic settings.
@@ -38,7 +43,7 @@ class RunnerSettings:
 
 @dataclass(frozen=True, slots=True)
 class ServerSettings:
-    """The HTTP, storage, and dispatch settings for one server process."""
+    """Configure HTTP and queue limits, with legacy runner and store selectors."""
 
     bearer_token_env: str
     runner: RunnerSettings = field(default_factory=RunnerSettings)
@@ -96,8 +101,10 @@ def load_settings(path: Path) -> ServerSettings:
     return settings
 
 
-def validate_settings(settings: ServerSettings) -> None:
-    """Apply the startup constraints to programmatic settings as well as JSON."""
+def validate_settings(
+    settings: ServerSettings, *, use_store_profile: bool = True, use_runner_profile: bool = True,
+) -> None:
+    """Validate server settings and any profiles that actually select dependencies."""
     name = _text(settings.bearer_token_env, "bearer_token_env")
     if "=" in name:
         raise ConfigurationError("bearer_token_env must be an environment variable name.")
@@ -107,6 +114,14 @@ def validate_settings(settings: ServerSettings) -> None:
     _integer(settings.max_body_bytes, "max_body_bytes", 1)
     _integer(settings.max_prompt_bytes, "max_prompt_bytes", 1)
     _integer(settings.max_concurrent_jobs, "max_concurrent_jobs", 1)
+    if use_store_profile:
+        _validate_store_profile(settings)
+    if use_runner_profile:
+        _validate_runner_profile(settings.runner)
+
+
+def _validate_store_profile(settings: ServerSettings) -> None:
+    """Validate the legacy backend selector and its database path."""
     if settings.store_backend == "sqlite":
         if not isinstance(settings.store_path, Path):
             raise ConfigurationError("store.path is required for the SQLite backend.")
@@ -115,15 +130,19 @@ def validate_settings(settings: ServerSettings) -> None:
             raise ConfigurationError("store.path applies only to the SQLite backend.")
     else:
         raise ConfigurationError("store.backend must be memory or sqlite.")
-    if settings.runner.provider not in {"claude", "codex", "mock"}:
+
+
+def _validate_runner_profile(runner: RunnerSettings) -> None:
+    """Validate settings for constructing a built-in runner."""
+    if runner.provider not in {"claude", "codex", "mock"}:
         raise ConfigurationError("runner.provider must be claude, codex, or mock.")
-    if settings.runner.model is not None:
-        _text(settings.runner.model, "runner.model")
-    if settings.runner.provider != "mock" or settings.runner.command is not None:
-        _text(settings.runner.command, "runner.command")
-    _integer(settings.runner.timeout_ms, "runner.timeout_ms", 1)
-    _integer(settings.runner.max_buffer_bytes, "runner.max_buffer_bytes", 1)
-    _validate_environment(settings.runner.environment)
+    if runner.model is not None:
+        _text(runner.model, "runner.model")
+    if runner.provider != "mock" or runner.command is not None:
+        _text(runner.command, "runner.command")
+    _integer(runner.timeout_ms, "runner.timeout_ms", 1)
+    _integer(runner.max_buffer_bytes, "runner.max_buffer_bytes", 1)
+    _validate_environment(runner.environment)
 
 
 def read_token(settings: ServerSettings) -> bytes:
