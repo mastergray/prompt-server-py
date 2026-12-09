@@ -19,7 +19,7 @@ class Jobs:
     ###############
 
     def __init__(
-        self, store: PromptStore, is_agent_registered: Callable[[str], bool], dispatch_check_for_jobs: Callable[[], None],
+        self, store: PromptStore, is_agent_registered: Callable[[str], bool], check_for_jobs: Callable[[], None],
         max_prompt_bytes: int,
     ) -> None:
         """Bind the store, agent lookup, and job check dispatch."""
@@ -29,7 +29,7 @@ class Jobs:
         self._is_agent_registered = is_agent_registered
 
         # Wake the worker after submission or retry commits:
-        self._dispatch_check_for_jobs = dispatch_check_for_jobs
+        self._check_for_jobs = check_for_jobs
 
         # Limit prompt bytes and reject mutations once shutdown begins:
         self._max_prompt_bytes = max_prompt_bytes
@@ -95,9 +95,9 @@ class Jobs:
         except asyncio.CancelledError:
             # SQLite and the event boundary wait for an already-started
             # write before raising cancellation, so it may have committed.
-            self._dispatch_check_for_jobs()
+            self._check_for_jobs()
             raise
-        self._dispatch_check_for_jobs()
+        self._check_for_jobs()
         return saved
 
     def _require_agent(self, name: str) -> None:

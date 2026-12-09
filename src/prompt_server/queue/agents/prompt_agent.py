@@ -1,20 +1,21 @@
-"""Receive prompt wake-ups and process claimed built-in prompts."""
+"""Receive prompt wake-ups, claim work, and run it with the bound runner."""
 
-import logging  # Diagnose unexpected work messages without leaking their contents.
-from collections.abc import Awaitable, Callable  # Type the queue's execution and slot callbacks.
-from functools import partial  # Bind execution callbacks to one worker registration.
-from typing import ClassVar  # Keep worker identity and logging shared without storing execution state.
+import logging  # Diagnose unexpected wake-up messages without leaking their contents.
+from collections.abc import Awaitable, Callable  # Type the owning queue's attempt callbacks.
+from functools import partial  # Bind those callbacks without shared environment state.
+from typing import ClassVar  # Keep identity and diagnostics shared without storing execution state.
 
-from agent_proc import AgentProc  # Register with the scheduler's inherited worker API.
-from hive_queue import HiveQueueWorkerContext  # Read the message and release its execution slot.
+# Register the agent and use its native runner and output types inside the worker.
+from agent_proc import AgentContext, AgentProc, LLMRunnerOutputEvent, LLMRunnerRunConfig, LLMRunnerStreamEvent
 
-from ...jobs.prompt_job import CheckForWork  # Accept payload-free wake-ups only.
-from ..prompt_output import OutputSink  # Forward model output to the active attempt.
-from ..runner.prompt_runner import Runner  # Run the prompt through the configured provider.
+from ...jobs.prompt_job import CheckForWork, PromptJob  # Identify wake-ups and claim stored prompts.
+from ..prompt_output import OutputSink, PromptOutputEvent  # Forward raw chunks into the current attempt.
+
+RunPrompt = Callable[[OutputSink], Awaitable[str]]
 
 
 class PromptAgent:
-    """Register and receive work without retaining any queue-specific state."""
+    """Claim and process a job whenever Agent Proc delivers a wake-up."""
 
     ################
     # Class Fields #
@@ -32,41 +33,53 @@ class PromptAgent:
     def registerTo(
         cls,
         agent_proc: AgentProc,
+        runner_id: str,
         *,
-        run_next: Callable[[], Awaitable[None]],
+        claim_next: Callable[[], Awaitable[PromptJob | None]],
+        run_attempt: Callable[[PromptJob, RunPrompt], Awaitable[None]],
         slot_released: Callable[[], None],
     ) -> None:
-        """Bind the class worker on this AgentProc without registering a runner."""
-        agent_proc.worker(
+        """Bind the worker to the queue's registered runner and attempt callbacks."""
+        agent_proc.agent(
             cls.AGENT_ID,
-            partial(cls.worker, run_next=run_next, slot_released=slot_released),
+            runner_id,
+            partial(cls.worker, claim_next=claim_next, run_attempt=run_attempt, slot_released=slot_released),
         )
 
     @classmethod
     async def worker(
         cls,
-        context: HiveQueueWorkerContext,
+        context: AgentContext,
         *,
-        run_next: Callable[[], Awaitable[None]],
+        claim_next: Callable[[], Awaitable[PromptJob | None]],
+        run_attempt: Callable[[PromptJob, RunPrompt], Awaitable[None]],
         slot_released: Callable[[], None],
     ) -> None:
-        """Handle a wake-up for the receiving queue and always release its slot."""
+        """Claim a job, run its prompt in this slot, and release the slot on exit."""
         try:
-            if isinstance(context.task.data, CheckForWork):
-                await run_next()
-            else:
+            if not isinstance(context.task.data, CheckForWork):
                 cls._logger.error(
                     "The prompt agent received an unexpected message (%s).", type(context.task.data).__name__,
                 )
+                return
+
+            job = await claim_next()
+            if job is None:
+                return
+
+            async def run_prompt(emit: OutputSink) -> str:
+                """Run the claimed text through the runner bound by Agent Proc."""
+                def on_stream(event: LLMRunnerStreamEvent) -> None:
+                    """Forward stdout and stderr to the current attempt's output sink."""
+                    if isinstance(event, LLMRunnerOutputEvent):
+                        emit(PromptOutputEvent(event.stream, event.chunk))
+
+                result = await context.runner.run(
+                    job.prompt, LLMRunnerRunConfig(stream_output=True, stream_mode="raw", on_stream=on_stream),
+                )
+                return result.result
+
+            await run_attempt(job, run_prompt)
         finally:
             context.done()
             slot_released()
-
-    ##################
-    # Static Methods #
-    ##################
-
-    @staticmethod
-    async def process_prompt(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
-        """Run the claimed prompt as submitted and forward its output."""
-        return await runner.run(prompt, emit=emit)

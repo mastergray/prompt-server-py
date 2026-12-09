@@ -153,7 +153,7 @@ class PromptServer:
             for name, handler in handlers:
                 queue.agent(name, handler)
             queue.listen_to_output(self._console_sink)
-            jobs = Jobs(store, queue.is_agent_registered, queue.dispatch_check_for_jobs, settings.max_prompt_bytes)
+            jobs = Jobs(store, queue.is_agent_registered, queue.check_for_jobs, settings.max_prompt_bytes)
             await queue.start()
             # Do not publish HTTP dependencies until the queue can use the store.
             app.state.observed_store = store

@@ -91,10 +91,12 @@ return `202` once the store write succeeds. They don't wait for an
 execution slot or a runner result. Read, list, and cancel use the store
 without going through the execution queue.
 
-`PromptQueue` sends a payload-free `CheckForWork` message to the
-queue-facing `prompt_agent` entry point. It claims the oldest pending
-`PromptJob` from `PromptStore` and invokes the assigned handler in the
-same slot. The job record doesn't go through Hive Queue.
+`PromptQueue` sends a payload-free `CheckForWork` message to
+`PromptAgent`. The agent claims the oldest pending `PromptJob` from
+`PromptStore` and runs its stored text using the runner Agent Proc
+bound to it, or invokes an explicitly registered handler. It does
+both in the same slot. The job record doesn't go through Hive Queue.
+If the store is empty, the agent goes idle until the next wake-up.
 
 A slot stays occupied until the runner exits, output is saved, and the
 terminal write settles. The default is one slot. Raising

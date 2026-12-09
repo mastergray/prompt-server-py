@@ -15,9 +15,10 @@ from ..jobs.prompt_job import JobStatus, PromptJob  # Read attempt snapshots and
 from ..server.config import ConfigurationError  # Reject unresolved pending handlers at startup.
 from ..storage.store import JobFilters, PromptStore, StoreUnavailable  # Own claims and writes through the store.
 from .agents import Agent, register_handler  # Validate and store named job handlers.
-from .agents.prompt_agent import PromptAgent  # Bind the worker with per-queue callbacks.
-from .prompt_output import OutputListener, PromptOutput, PromptOutputEvent  # Handle raw output.
+from .agents.prompt_agent import PromptAgent, RunPrompt  # Bind the worker to the runner and attempt callbacks.
+from .prompt_output import OutputListener, OutputSink, PromptOutput, PromptOutputEvent  # Handle raw output.
 from .prompt_queue_options import PromptQueueOptions  # Apply independent chunk and concurrency limits.
+from .runner.agent_proc_runner import AgentProcRunner  # Connect the configured runner to Agent Proc.
 from .runner.prompt_runner import Runner  # Type the shared runner supplied to job handlers.
 
 
@@ -30,6 +31,7 @@ class PromptQueue:
 
     _logger: ClassVar[logging.Logger] = logging.getLogger(__name__)
     _STORE_RETRY_SECONDS: ClassVar[float] = 0.1
+    _RUNNER_ID: ClassVar[str] = "prompt_runner"
 
     ###############
     # Constructor #
@@ -43,7 +45,7 @@ class PromptQueue:
         # Jobs shares this backlog, but the queue opens and closes it:
         self._store = store
 
-        # Supply this runner to job handlers, not to the check worker:
+        # Give explicit handlers the same runner instance that Agent Proc delegates to:
         self._runner = runner
 
         # Resolve stored agent names from one registry that freezes at startup:
@@ -79,7 +81,11 @@ class PromptQueue:
         self._queue = AgentProc(AgentProcConfig(
             concurrent=True, concurrency=self._options.max_concurrent_jobs, on_halt=self._on_halt,
         ))
-        PromptAgent.registerTo(self._queue, run_next=self._run_next, slot_released=self._slot_released)
+        self._queue.runner(self._RUNNER_ID, AgentProcRunner(runner))
+        PromptAgent.registerTo(
+            self._queue, self._RUNNER_ID,
+            claim_next=self._claim_next, run_attempt=self._run_attempt, slot_released=self._slot_released,
+        )
 
     ###########################
     # Public Instance Methods #
@@ -117,10 +123,10 @@ class PromptQueue:
 
     def is_agent_registered(self, name: str) -> bool:
         """Check the same handler resolution used to dispatch claimed jobs."""
-        return self._resolve_agent(name) is not None
+        return name == PromptAgent.HANDLER_ID or name in self._agents
 
-    def dispatch_check_for_jobs(self) -> None:
-        """Send a store check to the worker unless one is already queued."""
+    def check_for_jobs(self) -> None:
+        """Request a job check without waiting for the worker."""
         if not self._queue.is_active or self._stop.is_set() or self._terminal_blockers:
             return
         # A running check and a queued check are distinct. A submit after
@@ -172,66 +178,61 @@ class PromptQueue:
             self._interrupt.set()
             self._logger.error("The execution actor halted unexpectedly (%s).", type(cause).__name__)
 
-    async def _run_next(self) -> None:
-        """Claim and run at most one stored prompt in the current worker slot."""
+    async def _claim_next(self) -> PromptJob | None:
+        """Apply the claim guard and return the next job to the prompt agent."""
         self._settled.clear()
         try:
-            job = await self._claim_next()
+            async with self._transition:
+                if self._stop.is_set() or self._terminal_blockers:
+                    return None
+                job = await self._store.claim_next()
         except StoreUnavailable:
             if not self._claim_failed:
                 self._logger.error("The store is unavailable. Job claiming is paused.")
             self._claim_failed = True
             await self._wait_for_store()
-            self.dispatch_check_for_jobs()
-            return
+            self.check_for_jobs()
+            return None
+
         self._claim_failed = False
-        if job is None:
-            return
-        # Spare slots can check for more work without waiting for this runner.
-        if self._queue.in_flight < self._queue.concurrency:
-            self.dispatch_check_for_jobs()
-        await self._dispatch_job(job)
-        self.dispatch_check_for_jobs()
+        if job is not None and self._queue.in_flight < self._queue.concurrency:
+            # Spare slots can check for work while this job runs.
+            self.check_for_jobs()
+        return job
 
     def _slot_released(self) -> None:
         """Wake shutdown when the prompt agent releases the last slot."""
         if not self._queue.in_flight:
             self._settled.set()
 
-    async def _claim_next(self) -> PromptJob | None:
-        """Recheck both gates after waiting for any terminal write to settle."""
-        async with self._transition:
-            if self._stop.is_set() or self._terminal_blockers:
-                return None
-            return await self._store.claim_next()
-
     # Attempt execution and output
 
-    def _resolve_agent(self, name: str) -> Agent | None:
-        """Use an explicit handler if registered, otherwise resolve the built-in prompt agent."""
-        agent = self._agents.get(name)
-        if agent is None and name == PromptAgent.HANDLER_ID:
-            return PromptAgent.process_prompt
-        return agent
-
-    async def _dispatch_job(self, job: PromptJob) -> None:
-        """Deliver a claimed job to its handler without another queue hop."""
-        agent = self._resolve_agent(job.agent)
+    async def _run_attempt(self, job: PromptJob, run_prompt: RunPrompt) -> None:
+        """Supervise the claimed job and save its result before requesting more work."""
+        handler = self._agents.get(job.agent)
         if self._stop.is_set():
             result = JobError.interrupted()
-        elif agent is None:
+        elif handler is not None:
+            async def run_custom(emit: OutputSink) -> str:
+                """Call the explicitly registered handler with the configured runner."""
+                return await handler(job.prompt, runner=self._runner, emit=emit)
+
+            result = await self._execute_attempt(job, run_custom)
+        elif job.agent == PromptAgent.HANDLER_ID:
+            result = await self._execute_attempt(job, run_prompt)
+        else:
             self._logger.error("Job %d references unregistered agent %r.", job.id, job.agent)
             result = JobError.agent_not_registered()
-        else:
-            result = await self._run_prompt(job, agent)
-        await self._finish(job, result)
 
-    async def _run_prompt(self, job: PromptJob, agent: Agent) -> str | JobError:
+        await self._finish(job, result)
+        self.check_for_jobs()
+
+    async def _execute_attempt(self, job: PromptJob, run_prompt: RunPrompt) -> str | JobError:
         """Supervise one runner and its output consumer through cleanup."""
         # The runner callback cannot await. A separate consumer drains its
         # queue, while the attempt owns cancellation and waits for cleanup.
         output = PromptOutput(self._options.runner_output_capacity)
-        producer = asyncio.create_task(self._invoke_agent(job, agent, output))
+        producer = asyncio.create_task(self._invoke_prompt(run_prompt, output))
         consumer = asyncio.create_task(self._persist_output(job, output.read_next))
         overflow = asyncio.create_task(output.wait_for_overflow())
         interrupt = asyncio.create_task(self._interrupt.wait())
@@ -269,8 +270,8 @@ class PromptQueue:
                     task.cancel()
             await asyncio.gather(producer, consumer, overflow, interrupt, return_exceptions=True)
 
-    async def _invoke_agent(self, job: PromptJob, agent: Agent, output: PromptOutput) -> str:
-        """Run the agent and close its output buffer when it exits."""
+    async def _invoke_prompt(self, run_prompt: RunPrompt, output: PromptOutput) -> str:
+        """Execute the prompt and close its output buffer when it exits."""
         def on_prompt_output(event: PromptOutputEvent) -> None:
             """Hand the raw chunk to this attempt's private buffer."""
             output.emit(event)
@@ -278,7 +279,7 @@ class PromptQueue:
         try:
             if self._stop.is_set():
                 raise asyncio.CancelledError
-            return await agent(job.prompt, runner=self._runner, emit=on_prompt_output)
+            return await run_prompt(on_prompt_output)
         finally:
             output.close()
 

@@ -22,8 +22,8 @@ registered handler in the same slot.
 - `PromptServer.agent(name, handler)` now binds an async handler directly.
   `PromptQueue` passes the shared runner and a per-attempt output callback
   as keyword arguments. Prompt Server no longer exports `AgentContext`.
-  The queue entry point reads the message from the Hive Queue worker
-  context without binding a dummy runner.
+  The queue-facing agent receives Agent Proc's native context with
+  the real configured runner, not a dummy binding.
 - Set `runner.provider` to `mock` to exercise the same prompt route, saved
   output, and SSE without a provider CLI or credentials. Claude Sonnet
   remains the default, and Codex remains opt-in.
