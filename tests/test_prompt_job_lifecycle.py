@@ -10,7 +10,6 @@ from inspect import signature
 import pytest
 
 from prompt_server import OutputSink, PromptOutputEvent, Runner, ServerSettings, create_server
-from prompt_server.queue.agents.prompt_agent import prompt_agent
 from prompt_server.queue.prompt_queue import PromptQueue
 from prompt_server.storage.mock_store import MockStore
 from tests.support import TOKEN_ENV, ControlledRunner, local_client, submit, success, until_status, wait
@@ -78,7 +77,7 @@ async def test_queue_runs_without_console_or_sse_and_enforces_both_options() -> 
     queue = PromptQueue(
         store, BurstRunner(),
         options=PromptQueueOptions(max_concurrent_jobs=2, runner_output_capacity=1),
-    ).agent("prompt", prompt_agent)
+    )
     overflow = await store.create("overflow", agent="prompt")
     normal = await store.create("normal", agent="prompt")
     await queue.start()

@@ -283,7 +283,7 @@ reference it. The server won't substitute a different agent.
 | [`server/`](src/prompt_server/server) | `PromptServer`, startup configuration, and the CLI. It wires the other components together. Bind agents and routes here, then call `.build()` for an ASGI app or `.launch()` to start the server. |
 | [`jobs/`](src/prompt_server/jobs) | `PromptJob`, the `CheckForWork` message, and the job operations exposed to routes. It validates submissions and requests a job check after a submit or retry commits. |
 | [`storage/`](src/prompt_server/storage) | Atomic state transitions, the FIFO backlog, and observation of committed changes. Memory and SQLite implement the same `PromptStore` contract. |
-| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns attempts, `PromptQueueOptions` holds queue limits, and `PromptOutput` buffers unsaved chunks per attempt. The queue contains the runner adapters and the built-in `prompt_agent` handler and work entry point. |
+| [`queue/`](src/prompt_server/queue) | `PromptQueue` owns attempts and dispatches claimed jobs. `PromptAgent` receives wake-ups and processes built-in prompts, `PromptQueueOptions` holds queue limits, and `PromptOutput` buffers unsaved chunks per attempt. |
 | [`api/`](src/prompt_server/api) | HTTP authentication, routes, request and response models, and SSE. Routes use the jobs service rather than calling the runner. |
 
 The package root contains only public exports. Use

@@ -280,29 +280,50 @@ changes preserve behavior.
 Replace the constructor's handler mapping with
 `PromptQueue.agent(name, handler)`. The queue owns the registry and
 freezes it when startup begins. `PromptServer` registers handlers
-from the built app's snapshot before starting the queue. Preserve
-the public `PromptServer.agent(...)` flow, the built-in `"prompt"`
-handler binding in `create_server()`, and the existing async handler
-signature.
+from the built app's snapshot before starting the queue. Preserve the
+public `PromptServer.agent(...)` flow and async handler signature.
+Have `create_server()` register the HTTP routes without registering a
+runner passthrough.
 
-Move the worker ID and registration into `PromptAgent` in
-`agents/prompt_agent.py`. Define `AGENT_ID = "prompt_agent"` and
-the `registerTo(agent_proc)` and `worker(context)` class methods.
-Have `PromptQueue` call `PromptAgent.registerTo(agent_proc)` at
-initialization and send `CheckForWork` to `PromptAgent.AGENT_ID`.
-Replace the inline worker binding without introducing a
-`PromptAgent` instance or storing per-queue state on the class.
+Register the queue's configured runner with its Agent Proc instance.
+Define `AGENT_ID = "prompt_agent"` on `PromptAgent` in
+`agents/prompt_agent.py`. Have `PromptAgent.registerTo` bind its
+`worker` class method to that runner through Agent Proc's agent
+registration. The worker receives Agent Proc's native context and
+uses its bound runner. Keep per-queue callbacks on the binding and
+out of the shared environment.
+
+On a wake-up, the worker initiates a guarded claim. The store
+atomically marks the job `PROCESSING` and returns the `PromptJob`
+containing the text. The agent runs a built-in `"prompt"` job
+directly from that text, or invokes its explicitly registered
+handler. Keep output, cancellation, and persistence in the queue.
+Do not add a separate process method, dummy runner, or another job
+message.
+
+Replace the 4.4 `CheckForWork` message and
+`PromptJob.check_for_work()` factory with a `None` payload. Wake the
+worker at startup and after a successful HTTP submission or explicit
+retry. After processing a claimed job, check again to drain the
+backlog. After an empty check, release the slot and stay idle until a
+new wake-up. Do not re-send `None` on an empty check or add polling.
 
 Commit acceptance tests first. Update the 4.4 constructor test to
 remove `agents` from the signature. Verify explicit registration,
 rejection of invalid or duplicate registrations, and rejection of
 late registrations even while store startup is waiting. Verify that
 the built app keeps its handler snapshot and that the queue uses the
-same registry for pending-job validation and for dispatch to default
-and custom handlers. Verify class-level worker registration uses the
-declared ID, wake-ups stay isolated across two queue instances, and
-the worker releases its slot when execution fails. Reuse the
-submission and retry regressions.
+same resolution for pending-job validation and dispatch. Verify a bare
+server with an explicitly added route runs a built-in prompt without
+registering a handler, and that an explicit handler still takes
+precedence. Verify the class worker binds to the configured runner
+through Agent Proc, reads the text from the job it claims, and
+releases its slot on failure. Verify wake-ups and runner bindings
+stay isolated across queue instances without shared environment state.
+Replace tests that assert a typed wake-up with checks for `None`.
+Verify startup finds persisted work, an empty check
+does not trigger another, and a submission or retry can wake the
+worker again even if it races with an empty check.
 
 Review and push the updated `rc.2` branch before merging into `main`. Once the
 candidate is accepted, merge it, update the release version on `main`,

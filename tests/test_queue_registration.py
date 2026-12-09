@@ -9,13 +9,14 @@ from typing import cast
 
 import httpx
 import pytest
-from agent_proc import AgentProc
+from agent_proc import AgentProc, AgentProcConfig
 from hive_queue import HiveQueueWorkerContext
 
 from prompt_server import OutputSink, PromptServer, Runner, ServerSettings, create_server
+from prompt_server.api.routes import read_prompt, submit_prompt
 from prompt_server.jobs.prompt_job import PromptJob
+from prompt_server.queue.agents.prompt_agent import PromptAgent
 from prompt_server.queue.agents import Agent
-from prompt_server.queue.agents.prompt_agent import prompt_agent
 from prompt_server.queue.prompt_queue import PromptQueue
 from prompt_server.server.config import ConfigurationError
 from prompt_server.storage.mock_store import MockStore
@@ -23,10 +24,9 @@ from tests.support import AUTH, TOKEN_ENV, ControlledRunner, failure, submit, un
 from tests.test_composition import first_route, second_route
 
 
-def test_prompt_agent_class_binds_its_worker_by_declared_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each AgentProc gets the class-bound worker without constructing an agent."""
-    from prompt_server.queue.agents.prompt_agent import PromptAgent
-
+@pytest.mark.asyncio
+async def test_prompt_agent_class_binds_its_worker_by_declared_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each binding uses its own callbacks without reading the AgentProc environment."""
     bound: list[tuple[AgentProc, str, Callable[[HiveQueueWorkerContext], Awaitable[None]]]] = []
     register_worker = AgentProc.worker
 
@@ -38,18 +38,34 @@ def test_prompt_agent_class_binds_its_worker_by_declared_id(monkeypatch: pytest.
         return register_worker(proc, name, worker)
 
     monkeypatch.setattr(AgentProc, "worker", capture)
-    first, second = AgentProc(), AgentProc()
-    PromptAgent.registerTo(first)
-    PromptAgent.registerTo(second)
+    first, second = (AgentProc(AgentProcConfig(concurrent=True, env=object())) for _ in range(2))
+    calls: list[str] = []
+    first_released, second_released = asyncio.Event(), asyncio.Event()
+
+    async def run_first() -> None:
+        calls.append("first")
+
+    async def run_second() -> None:
+        calls.append("second")
+
+    PromptAgent.registerTo(first, run_next=run_first, slot_released=first_released.set)
+    PromptAgent.registerTo(second, run_next=run_second, slot_released=second_released.set)
 
     assert PromptAgent.AGENT_ID == "prompt_agent"
     assert isinstance(PromptAgent.__dict__["registerTo"], classmethod)
     assert isinstance(PromptAgent.__dict__["worker"], classmethod)
-    assert bound == [
-        (first, PromptAgent.AGENT_ID, PromptAgent.worker),
-        (second, PromptAgent.AGENT_ID, PromptAgent.worker),
+    assert [(proc, name) for proc, name, _ in bound] == [
+        (first, PromptAgent.AGENT_ID), (second, PromptAgent.AGENT_ID),
     ]
     assert not first.runners and not second.runners
+    try:
+        await first.start(PromptAgent.AGENT_ID, PromptJob.check_for_work())
+        await second.start(PromptAgent.AGENT_ID, object())
+        await asyncio.gather(wait(first_released), wait(second_released))
+        assert calls == ["first"]
+        assert first.in_flight == second.in_flight == 0
+    finally:
+        await asyncio.gather(first.halt(None), second.halt(None))
 
 
 @pytest.mark.parametrize("name", ["", " padded ", None])
@@ -57,17 +73,18 @@ def test_queue_rejects_invalid_handler_names(name: str) -> None:
     """Reject invalid names at the queue boundary before the store starts."""
     queue = PromptQueue(MockStore(), ControlledRunner())
     with pytest.raises(ConfigurationError, match="Agent names"):
-        queue.agent(name, prompt_agent)
+        queue.agent(name, PromptAgent.process_prompt)
 
 
 def test_queue_registers_handlers_explicitly_and_rejects_duplicates_and_sync() -> None:
     """Install async handlers before start without invoking or replacing them."""
     queue = PromptQueue(MockStore(), ControlledRunner())
-    assert not queue.is_agent_registered("prompt")
-    assert queue.agent("prompt", prompt_agent) is queue
     assert queue.is_agent_registered("prompt")
+    assert not queue.is_agent_registered("custom")
+    assert queue.agent("custom", PromptAgent.process_prompt) is queue
+    assert queue.is_agent_registered("custom")
     with pytest.raises(ConfigurationError, match="already registered"):
-        queue.agent("prompt", prompt_agent)
+        queue.agent("custom", PromptAgent.process_prompt)
 
     def synchronous(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
         return prompt
@@ -90,12 +107,12 @@ async def test_queue_freezes_registration_before_awaiting_store_start() -> None:
 
     store = GatedStore()
     job = await store.create("waiting", agent="late")
-    queue = PromptQueue(store, ControlledRunner()).agent("prompt", prompt_agent)
+    queue = PromptQueue(store, ControlledRunner())
     startup = asyncio.create_task(queue.start())
     try:
         await wait(entered)
         with pytest.raises(ConfigurationError, match="startup"):
-            queue.agent("late", prompt_agent)
+            queue.agent("late", PromptAgent.process_prompt)
     finally:
         release.set()
         with pytest.raises(ConfigurationError, match=r"(?i)pending jobs.*late"):
@@ -104,6 +121,31 @@ async def test_queue_freezes_registration_before_awaiting_store_start() -> None:
     saved = await store.get(job.id)
     assert saved is not None and saved.status == "PENDING"
     assert not queue.is_agent_registered("late")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [False, True])
+async def test_builtin_binding_belongs_to_queue_not_create_server(override: bool) -> None:
+    """A route on a bare server can run the builtin or an explicitly assigned handler."""
+    runner = ControlledRunner()
+    server = PromptServer(ServerSettings(bearer_token_env=TOKEN_ENV), runner=runner)
+    server.POST("/prompt", submit_prompt, status_code=202)
+    server.GET("/prompt/{id}", read_prompt)
+
+    async def custom(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
+        return await runner.run(f"custom: {prompt}", emit=emit)
+
+    if override:
+        server.agent("prompt", custom)
+
+    app = server.build()
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test", headers=AUTH,
+    ) as client:
+        job = await submit(client, "as submitted")
+        expected = "custom: as submitted" if override else "as submitted"
+        assert (await until_status(client, job["id"], "DONE"))["response"] == expected
+    assert runner.calls == [expected]
 
 
 @pytest.mark.asyncio

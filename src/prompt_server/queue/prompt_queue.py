@@ -5,9 +5,8 @@ from __future__ import annotations
 
 import asyncio  # Coordinate attempt tasks, output draining, and shutdown.
 import logging  # Record operator diagnostics under this module's name.
-from collections.abc import Awaitable, Callable, Mapping  # Type the output drain and registered handlers.
-from functools import partial  # Bind the prompt agent entry point to this queue's execution callbacks.
-from typing import ClassVar  # Mark queue constants shared by all instances.
+from collections.abc import Awaitable, Callable  # Type the output drain.
+from typing import ClassVar, Self  # Mark queue constants and preserve fluent registration types.
 
 from agent_proc import AgentProc, AgentProcConfig  # Configure the single scheduling worker.
 
@@ -15,9 +14,9 @@ from ..jobs.job_error import JobError  # Construct the public error saved on fai
 from ..jobs.prompt_job import JobStatus, PromptJob  # Read attempt snapshots and create typed wake-ups.
 from ..server.config import ConfigurationError  # Reject unresolved pending handlers at startup.
 from ..storage.store import JobFilters, PromptStore, StoreUnavailable  # Own claims and writes through the store.
-from .agents import Agent  # Type the named handler invoked for a stored job.
-from .agents.prompt_agent import receive_prompt_work  # Receive wake-ups without a runner binding.
-from .prompt_output import OutputListener, PromptOutput, PromptOutputEvent  # Buffer and deliver raw output.
+from .agents import Agent, register_handler  # Validate and store named job handlers.
+from .agents.prompt_agent import PromptAgent  # Bind the worker with per-queue callbacks.
+from .prompt_output import OutputListener, PromptOutput, PromptOutputEvent  # Handle raw output.
 from .prompt_queue_options import PromptQueueOptions  # Apply independent chunk and concurrency limits.
 from .runner.prompt_runner import Runner  # Type the shared runner supplied to job handlers.
 
@@ -31,15 +30,13 @@ class PromptQueue:
 
     _logger: ClassVar[logging.Logger] = logging.getLogger(__name__)
     _STORE_RETRY_SECONDS: ClassVar[float] = 0.1
-    _PROMPT_AGENT: ClassVar[str] = "prompt_agent"
 
     ###############
     # Constructor #
     ###############
 
     def __init__(
-        self, store: PromptStore, runner: Runner, agents: Mapping[str, Agent],
-        *, options: PromptQueueOptions | None = None,
+        self, store: PromptStore, runner: Runner, *, options: PromptQueueOptions | None = None,
     ) -> None:
         """Bind the actor and initialize lifecycle and storage guards."""
 
@@ -49,8 +46,9 @@ class PromptQueue:
         # Supply this runner to job handlers, not to the check worker:
         self._runner = runner
 
-        # Resolve stored agent names for startup validation and job dispatch:
-        self._agents = agents
+        # Resolve stored agent names from one registry that freezes at startup:
+        self._agents: dict[str, Agent] = {}
+        self._registration_frozen = False
 
         # Set both attempt limits and hold optional operator-facing output listeners:
         self._options = options if options is not None else PromptQueueOptions()
@@ -77,17 +75,22 @@ class PromptQueue:
         self._settled = asyncio.Event()
         self._settled.set()
 
-        # Bind the prompt agent's queue entry point without registering a dummy runner:
+        # Bind this queue's execution callbacks to the prompt worker registration:
         self._queue = AgentProc(AgentProcConfig(
             concurrent=True, concurrency=self._options.max_concurrent_jobs, on_halt=self._on_halt,
         ))
-        self._queue.worker(self._PROMPT_AGENT, partial(
-            receive_prompt_work, run_next=self._run_next, slot_released=self._slot_released,
-        ))
+        PromptAgent.registerTo(self._queue, run_next=self._run_next, slot_released=self._slot_released)
 
     ###########################
     # Public Instance Methods #
     ###########################
+
+    def agent(self, name: str, handler: Agent) -> Self:
+        """Register a handler before startup without adding an execution worker."""
+        if self._registration_frozen:
+            raise ConfigurationError("Agent registration closes when queue startup begins.")
+        register_handler(self._agents, name, handler)
+        return self
 
     def listen_to_output(self, listener: OutputListener) -> None:
         """Register an operator-facing listener without exposing the attempt buffer."""
@@ -95,11 +98,12 @@ class PromptQueue:
 
     async def start(self) -> None:
         """Open the shared store and validate pending work before dispatch."""
+        self._registration_frozen = True
         await self._store.start()
         self._store_started = True
         try:
             await self._validate_pending_agents()
-            await self._queue.start(self._PROMPT_AGENT, PromptJob.check_for_work())
+            await self._queue.start(PromptAgent.AGENT_ID, PromptJob.check_for_work())
         except BaseException:
             await self.stop(grace_ms=0)
             raise
@@ -112,8 +116,8 @@ class PromptQueue:
             self._store_started = False
 
     def is_agent_registered(self, name: str) -> bool:
-        """Check the same handler registry used to dispatch claimed jobs."""
-        return name in self._agents
+        """Check the same handler resolution used to dispatch claimed jobs."""
+        return self._resolve_agent(name) is not None
 
     def dispatch_check_for_jobs(self) -> None:
         """Send a store check to the worker unless one is already queued."""
@@ -122,7 +126,7 @@ class PromptQueue:
         # A running check and a queued check are distinct. A submit after
         # the worker sees an empty snapshot must be able to queue a new check.
         if not self._queue.pending_count:
-            self._queue.send(self._PROMPT_AGENT, PromptJob.check_for_work())
+            self._queue.send(PromptAgent.AGENT_ID, PromptJob.check_for_work())
 
     ############################
     # Private Instance Methods #
@@ -203,9 +207,16 @@ class PromptQueue:
 
     # Attempt execution and output
 
+    def _resolve_agent(self, name: str) -> Agent | None:
+        """Use an explicit handler if registered, otherwise resolve the built-in prompt agent."""
+        agent = self._agents.get(name)
+        if agent is None and name == PromptAgent.HANDLER_ID:
+            return PromptAgent.process_prompt
+        return agent
+
     async def _dispatch_job(self, job: PromptJob) -> None:
-        """Deliver a claimed job to its registered handler without another queue hop."""
-        agent = self._agents.get(job.agent)
+        """Deliver a claimed job to its handler without another queue hop."""
+        agent = self._resolve_agent(job.agent)
         if self._stop.is_set():
             result = JobError.interrupted()
         elif agent is None:

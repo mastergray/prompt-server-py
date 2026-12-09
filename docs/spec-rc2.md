@@ -8,8 +8,8 @@ explicitly changes them.
 ## Agreed topology
 
 Use one Agent Proc instance over Hive Queue. The built-in
-`prompt_agent` has a queue-facing entry point that receives
-`CheckForWork`, claims a job from `PromptStore`, and runs its assigned
+`prompt_agent` has a queue-facing entry point that receives a
+`None` wake-up, claims a job from `PromptStore`, and runs its assigned
 handler in the same worker slot. HTTP routes, bootstrap, and event
 publication stay outside that execution path.
 
@@ -17,11 +17,12 @@ publication stay outside that execution path.
 | --- | --- |
 | HTTP routes and job service | Authenticate and validate requests, including the assigned agent where applicable. The job service uses `PromptStore` directly to submit, read, cancel, or retry. After a successful submit or retry, it signals that work is available. |
 | `PromptStore` | Own the authoritative pending backlog, FIFO claim order, job history, and atomic attempt transitions. Keep `claim_next()` for both memory and SQLite. |
-| `PromptQueue` | Own the handler registry and execution lifecycle. Send `CheckForWork` to the queue-facing `prompt_agent` entry point. Keep the claim, prompt run, and final write in one worker slot. |
+| `PromptQueue` | Register the configured runner with Agent Proc, own the custom handler registry and attempt lifecycle, and send `None` to wake `PromptAgent`. |
+| `PromptAgent` | Claim the next job on wake-up, then run its stored prompt with the runner bound by Agent Proc or invoke its explicitly registered handler in the same slot. |
 | Committed job observers | Observe saved job changes through a shared notification path. SSE projects those changes to HTTP frames. Slow subscribers do not occupy runner slots. |
 
 Hive Queue schedules worker invocations, not stored jobs. The
-`CheckForWork` message carries no prompt, job ID, or second copy of the
+`None` wake-up carries no prompt, job ID, or second copy of the
 pending backlog. The store is the only source of truth for what remains
 runnable. The job service uses the queue's registry lookup to validate a
 job's recipient without maintaining a separate list of agent names.
@@ -30,30 +31,29 @@ change or fork Hive Queue or Agent Proc.
 
 ## PromptJob lifecycle
 
-Rename the existing immutable `Job` record to `PromptJob` and define it
-in `jobs/prompt_job.py`. Define the `CheckForWork` message alongside
-it so the queue can import it without a separate
-`prompt_queue_messages.py` module. Retire that module in Milestone 4.4.
-Do not add a second job abstraction. A `PromptJob` snapshot contains the stable ID,
-original prompt, assigned agent, status, response, optional error,
+The immutable `PromptJob` record lives in `jobs/prompt_job.py`. In
+Milestone 4.5, replace `CheckForWork` with `None` and remove
+`PromptJob.check_for_work()`. Do not introduce a replacement message
+type or restore `prompt_queue_messages.py`. A `PromptJob` snapshot
+contains the stable ID, original prompt, assigned agent, status, response, optional error,
 timestamps, and enqueue sequence. The store owns changes to the record.
 The enqueue sequence determines FIFO position and identifies the
 current attempt. A manual retry keeps the ID and assigns a new sequence.
 
 1. **Submit.** HTTP saves a pending `PromptJob` before returning
-   `202 Accepted`. After the write, signal the worker using
-   `PromptJob.check_for_work()`, a static factory that returns a typed
-   `CheckForWork` message. The factory does not create a stored job or
-   select one. `CheckForWork` replaces the earlier `CheckForJobs` message.
-2. **Claim.** The queue-facing `prompt_agent` receives the wake-up and asks
-   `PromptStore.claim_next()` for work. The store atomically claims the
-   oldest pending job and returns its processing snapshot.
-3. **Run the prompt.** The worker invokes the claimed job's handler
-   with the prompt, the shared runner, and `on_prompt_output`, the
-   callback bound to that attempt and passed as `emit`. The runner
-   emits chunks without knowing the job ID or how its output will be
-   saved or delivered.
-4. **Complete or fail.** Save the handler's returned text on the job as
+   `202 Accepted`. After the write, send `None` to wake the worker.
+   A successful explicit retry sends the same wake-up.
+2. **Claim.** `PromptAgent.worker` receives the wake-up and initiates
+   the claim through the queue's guarded store operation. `PromptStore`
+   atomically marks the oldest pending job `PROCESSING` and returns
+   that `PromptJob` to the agent. If none is available, the agent
+   releases the slot without sending another wake-up.
+3. **Run the prompt.** The agent reads `job.prompt` from the claimed
+   record and runs it with the runner supplied in Agent Proc's context,
+   unless the job has an explicitly registered handler. The queue
+   provides the attempt's `on_prompt_output` callback. The runner
+   emits chunks without knowing the job ID or how output is stored.
+4. **Complete or fail.** Save the returned text on the job as
    `DONE`, or save a `JobError` as `ERROR` and retain any response
    preview. The outcome is the job's terminal state, not a separate
    `_Outcome` object. Keep the returned text or error while retrying a
@@ -93,49 +93,53 @@ do not affect an app that has already been built.
 
 Reject invalid or duplicate names and non-async handlers. Freeze
 registration when queue startup begins, before awaiting store startup
-or validating pending jobs. Use the same frozen registry to validate
-pending jobs, check HTTP submissions and retries, and select the
-handler for each claimed job. Registering a handler does not invoke it
-or create another execution worker.
+or validating pending jobs. Use one handler lookup for pending job
+validation, HTTP submissions and retries, and dispatch. The lookup
+checks the frozen registry before resolving the built-in handler.
+Registering a handler does not invoke it or create another worker.
 
 ### Queue-facing prompt agent
 
 In Milestone 4.5, define `PromptAgent` in `agents/prompt_agent.py`.
-The class owns `AGENT_ID = "prompt_agent"` and two class methods.
-`registerTo(agent_proc)` binds `cls.worker` to `cls.AGENT_ID`
-using Agent Proc's inherited Hive Queue worker API. `worker(context)`
-handles `CheckForWork` for that queue and releases the worker slot
-even if execution fails.
+The class owns `AGENT_ID = "prompt_agent"` and the `registerTo` and
+`worker` class methods. At initialization, `PromptQueue` registers
+its configured runner under an internal runner ID with
+`agent_proc.runner(...)`. `PromptAgent.registerTo` binds its worker
+and that runner ID through
+`agent_proc.agent(agent_id, runner_id, worker)`. Jobs do not choose
+a runner by ID.
 
-`PromptQueue` calls `PromptAgent.registerTo(agent_proc)` during
-initialization and addresses wake-ups to `PromptAgent.AGENT_ID`.
-Do not instantiate `PromptAgent`, create a singleton object, or
-store queue-specific state on the class. Execution state stays with
-the queue that received the message. Do not register a separate
-wake-up worker or bind a dummy `_DispatchOnlyRunner`.
+Agent Proc calls the worker with its native `AgentContext`. The
+context provides the bound runner and the slot controls. Its only
+message payload is `None`. The worker initiates the claim and gets
+the prompt text from the returned `PromptJob`, not from the message.
+It runs the built-in prompt through the context runner directly in
+that slot. Do not add a separate `process_prompt` method, a separate
+wake-up worker, a dummy runner, or another job message.
 
-The worker entry point is separate from the existing Python handler
-signature. It delegates to the receiving queue to claim a job and
-invoke its selected handler with the stored prompt, the real shared
-runner, and the attempt's output callback, all in the same slot.
-The worker ID `"prompt_agent"` is not the stored default handler
-name `"prompt"`. Registering a custom handler does not add another
-worker.
+Bind queue-specific callbacks at registration, not on the class or in
+Agent Proc's shared environment. The queue guards claims during
+shutdown or unresolved terminal writes and owns buffering,
+cancellation, and saving results. The agent releases the slot even
+if execution fails. No `PromptAgent` instance is required.
 
 ### Built-in agent and runner profiles
 
-`create_server()` registers one built-in handler, `prompt_agent`, under
-the name `"prompt"`. Keep that stored agent name and the `POST /prompt`
-route unchanged so existing jobs still resolve after an upgrade.
-`PromptServer(settings)` starts with no registered handlers. The
-composition layer supplies registrations to `PromptQueue`. The queue
-does not add a built-in agent on its own.
+The worker address `"prompt_agent"` is not the job's stored handler
+name `"prompt"`. The worker handles a claimed `"prompt"` job directly
+unless the app registered an explicit handler under that name.
+Custom handlers keep their existing signature and receive the
+configured runner and the attempt's `emit` callback. They do not add
+an Agent Proc worker.
 
-`PromptServer` supplies a shared runner to `PromptQueue`, either from a
-configured instance or from the legacy settings path. A handler can call
-that runner, reuse it, or ignore it.
-The built-in handler passes the stored text through with
-`await runner.run(prompt, emit=emit)`.
+`create_server()` adds the `POST /prompt` route without registering a
+runner passthrough. A bare server can process a `"prompt"` job but
+does not expose that route unless the app adds it.
+
+Use the configured runner supplied to `PromptQueue`. Where Agent
+Proc's runner contract differs from the public `Runner` contract,
+adapt the same configured instance without creating a second runner
+or changing streamed output and final responses.
 
 | `runner.provider` | Profile |
 | --- | --- |
@@ -190,7 +194,7 @@ any runner instance it supplies.
 `Jobs` and `PromptQueue` share the same `PromptStore` instance and
 interface. `Jobs` uses it for submission, reads, cancellation, and
 retry. Only `PromptQueue` claims and executes jobs, saves output, and
-writes attempt outcomes. Hive Queue still carries `CheckForWork`, not
+writes attempt outcomes. Hive Queue carries `None` wake-ups, not
 job payloads.
 
 `PromptQueue` owns starting and closing the store. Use one async
@@ -224,13 +228,13 @@ adding standalone `contracts.py` modules.
 
 | File | Responsibility |
 | --- | --- |
-| `prompt_queue.py` | Define `PromptQueue`. Own Agent Proc startup and shutdown, the handler registry, claiming and dispatching jobs, and the entire attempt lifecycle through persistence and slot release. Do not split attempt orchestration into a separate component. |
+| `prompt_queue.py` | Define `PromptQueue`. Own Agent Proc startup and shutdown, the handler registry, claim guards, and attempt bookkeeping through the terminal write. |
 | `prompt_queue_options.py` | Define the `PromptQueueOptions` dataclass and its queue-owned settings. |
 | `prompt_output.py` | Define `PromptOutputEvent` and `OutputSink` alongside `PromptOutput`, the private, bounded handoff for one attempt's streamed runner response. |
 | `runner/prompt_runner.py` | Define `PromptRunner`, the adapter over Agent Proc's existing Claude and Codex CLI runners, alongside the shared `Runner` interface. Do not implement separate live provider runners. |
 | `runner/mock_runner.py` | Define `MockRunner`, the local profile that implements the same runner interface without using a model provider. |
 | `agents/__init__.py` | Define the `Agent` handler signature without a Prompt Server context wrapper. |
-| `agents/prompt_agent.py` | Define the built-in `prompt_agent` handler and the `PromptAgent` class that registers and receives work. Give other built-in handlers their own files as they are added. |
+| `agents/prompt_agent.py` | Define `PromptAgent`, the class that registers the worker, receives wake-ups, and processes claimed built-in prompts. |
 
 A `PromptOutputEvent` is one chunk of a runner's streamed response. It
 contains a `stdout` or `stderr` stream label and the chunk text.
@@ -314,7 +318,7 @@ omit empty sections:
 
 Comment imports by what they do in this file. Related imports may share
 a comment that covers their roles. In particular, distinguish the
-Hive Queue worker context used for dispatch from the shared runner
+Agent Proc context used by the worker from the runner interface
 that a job handler actually uses. Give each class and method a
 short description of its responsibility.
 
@@ -362,13 +366,13 @@ a separate queue-level exception needs to be caught by a caller.
   by enqueue sequence and marks it `PROCESSING` in the same operation.
   FIFO order comes from the store, not from HTTP response timing or the
   order of wake-up messages.
-- If the store has no pending job, complete the invocation and leave the
-  worker idle. Release its slot after the claimed job's runner, output,
-  and terminal write have settled, and arrange another check so the
+- If the store has no pending job, release the slot without sending
+  another wake-up. Wait for the next successful submit or explicit
+  retry to wake the worker. If a job was claimed, arrange another check
+  after its runner, output, and terminal write have settled so the
   backlog continues to drain. Wake-ups can be coalesced and should not
   grow with the number of pending jobs. A committed write racing an
-  empty check or slot release must still be seen. Idle operation does
-  not require database polling.
+  empty check or slot release must still be seen. Do not poll while idle.
 - Use Hive Queue's wake-on-send mode with one execution slot by default.
   This gives serial execution and lets a new signal wake an idle queue.
   Preserve the existing concurrency setting as an opt-in. With more than
@@ -396,8 +400,8 @@ draft does not add a public halt endpoint or change job cancellation.
 `PromptQueue` starts the store and validates the agents for saved pending
 jobs before starting the queue worker. SQLite startup recovers
 interrupted attempts as `ERROR` with `PROMPT_INTERRUPTED`. If a pending job's agent is
-missing, fail startup and leave that job pending. Activate Agent Proc and
-signal work availability after recovery, before accepting new work.
+missing, fail startup and leave that job pending. Activate Agent Proc
+with an initial `None` wake-up after recovery, before accepting new work.
 Do not run an agent inline or copy pending jobs into Hive Queue.
 
 If the process exits after saving a pending job but before it can signal
@@ -437,8 +441,7 @@ previously interrupted attempt.
    events, and a deterministic final result. Confirm Claude Sonnet remains
    the default when no runner profile is selected.
 8. Verify `prompt_output.py` owns `PromptOutputEvent` and `OutputSink` and
-   that both public exports refer to those same types. Verify
-   `CheckForWork` is defined alongside `PromptJob`. Verify the read
+   that both public exports refer to those same types. Verify the read
    callback waits on an open, empty buffer, drains accepted chunks in
    order, and ends after close, including when a reader is already
    waiting. Keep the existing live and mock output behavior, including
@@ -451,16 +454,18 @@ previously interrupted attempt.
     keeps the store open through the final write. Exercise a custom store
     and runner through the real prompt route and verify legacy launcher
     behavior remains intact.
-11. Verify `PromptJob.check_for_work()` returns a wake-up with no job
-    payload. Follow one job ID from submission through claim, streamed
+11. Verify wake-ups carry `None`, not a job or a typed message.
+    Follow one job ID from submission through claim, streamed
     preview, and final response. Verify `on_prompt_output` is bound to
     one attempt and passed as `emit`, and that a stale attempt cannot
     write to a retried job. Exercise cancellation and a write racing
     SSE subscription to verify the job-ID feed covers committed changes
     even when there is no runner output.
-12. Verify the queue-facing `prompt_agent` takes `CheckForWork` without
-    a separate wake-up worker or dummy runner. Verify default and
-    custom handlers run in the claimed slot with the configured runner.
+12. Verify `PromptAgent` is bound to the actual configured runner
+    through Agent Proc's agent registration. Verify `None` causes the
+    agent to claim a job and run its stored prompt through the context
+    runner. Verify custom handlers retain the existing signature and
+    run in the same slot.
     If a terminal write fails, verify the same response or error is
     saved on retry without running the handler again.
 

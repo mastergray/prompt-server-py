@@ -6,7 +6,6 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable  # Type the lifespan, factories, and route callbacks.
 from contextlib import asynccontextmanager  # Tie startup and shutdown to the FastAPI lifespan.
 from dataclasses import dataclass  # Store a deferred route registration.
-from inspect import iscoroutinefunction  # Reject synchronous agent registrations.
 from typing import Self  # Preserve the fluent builder type.
 
 import uvicorn  # Run the ASGI server when launched directly.
@@ -24,8 +23,7 @@ from ..api.routes import (
     submit_prompt,
 )
 from ..jobs.service import Jobs  # Wire HTTP job operations to storage and the queue.
-from ..queue.agents import Agent  # Type the registered handler.
-from ..queue.agents.prompt_agent import prompt_agent  # Register the built-in prompt behavior.
+from ..queue.agents import Agent, register_handler  # Share handler registration rules with the queue.
 from ..queue.prompt_output import ConsoleSink, print_output  # Type and supply the console callback.
 from ..queue.prompt_queue import PromptQueue  # Own dispatch and the store lifecycle.
 from ..queue.prompt_queue_options import PromptQueueOptions  # Supply the queue's chunk and concurrency limits.
@@ -96,13 +94,7 @@ class PromptServer:
 
     def agent(self, name: str, handler: Agent) -> Self:
         """Bind an async job handler by name without invoking it."""
-        if not name or name != name.strip():
-            raise ConfigurationError("Agent names must be nonblank and have no surrounding whitespace.")
-        if name in self._agents:
-            raise ConfigurationError(f"Agent {name!r} is already registered.")
-        if not (iscoroutinefunction(handler) or iscoroutinefunction(getattr(handler, "__call__", None))):
-            raise ConfigurationError("An agent must be an async handler accepting prompt, runner, and emit.")
-        self._agents[name] = handler
+        register_handler(self._agents, name, handler)
         return self
 
     def GET(self, path: str, handler: RouteHandler, **options: object) -> Self:
@@ -143,8 +135,8 @@ class PromptServer:
             use_store_profile=self._configured_store is None,
             use_runner_profile=self._configured_runner is None,
         )
-        # A built app gets a fixed registry. Handlers run only for claimed jobs.
-        agents = dict(self._agents)
+        # Snapshot registrations so later builder edits cannot affect a built app:
+        handlers = tuple(self._agents.items())
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -153,11 +145,13 @@ class PromptServer:
             runner = self._build_runner(settings)
             store = ObservedPromptStore(self._build_store(), subscriber_capacity=sse.SUBSCRIBER_CAPACITY)
             queue = PromptQueue(
-                store, runner, agents, options=PromptQueueOptions(
+                store, runner, options=PromptQueueOptions(
                     runner_output_capacity=self._output_buffer_capacity,
                     max_concurrent_jobs=settings.max_concurrent_jobs,
                 ),
             )
+            for name, handler in handlers:
+                queue.agent(name, handler)
             queue.listen_to_output(self._console_sink)
             jobs = Jobs(store, queue.is_agent_registered, queue.dispatch_check_for_jobs, settings.max_prompt_bytes)
             await queue.start()
@@ -254,7 +248,6 @@ def create_server(
             settings, store=store, runner=runner, runner_factory=runner_factory, store_factory=store_factory,
             console_sink=console_sink, output_buffer_capacity=output_buffer_capacity,
         )
-        .agent("prompt", prompt_agent)
         .POST("/prompt", submit_prompt, status_code=202)
         .GET("/prompt/{id}", read_prompt)
         .GET("/prompt/{id}/events", sse.stream_prompt_events)
