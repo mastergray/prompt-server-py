@@ -301,12 +301,13 @@ handler. Keep output, cancellation, and persistence in the queue.
 Do not add a separate process method, dummy runner, or another job
 message.
 
-Replace the 4.4 `CheckForWork` message and
-`PromptJob.check_for_work()` factory with a `None` payload. Wake the
-worker at startup and after a successful HTTP submission or explicit
-retry. After processing a claimed job, check again to drain the
-backlog. After an empty check, release the slot and stay idle until a
-new wake-up. Do not re-send `None` on an empty check or add polling.
+Keep `CheckForWork` as the payload-free wake-up and
+`PromptJob.check_for_work()` as its factory. Send it at startup and
+use `PromptQueue.check_for_jobs()` after successful submissions or
+explicit retries without waiting for the worker. After processing a
+claimed job, check again to drain the backlog. After an empty check,
+release the slot and stay idle until a new wake-up. Do not re-send a
+wake-up after an empty check or add polling.
 
 Commit acceptance tests first. Update the 4.4 constructor test to
 remove `agents` from the signature. Verify explicit registration,
@@ -320,8 +321,8 @@ precedence. Verify the class worker binds to the configured runner
 through Agent Proc, reads the text from the job it claims, and
 releases its slot on failure. Verify wake-ups and runner bindings
 stay isolated across queue instances without shared environment state.
-Replace tests that assert a typed wake-up with checks for `None`.
-Verify startup finds persisted work, an empty check
+Verify the message has no job payload. Verify startup finds persisted
+work, an empty check
 does not trigger another, and a submission or retry can wake the
 worker again even if it races with an empty check.
 
