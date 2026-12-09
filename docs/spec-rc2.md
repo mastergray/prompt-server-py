@@ -213,6 +213,14 @@ Proc's check-worker context and required runner binding from the shared
 runner that a job handler actually uses. Give each class and method a
 short description of its responsibility.
 
+Document instance fields where they are initialized, usually in the
+constructor. Use short comments that explain what each field is for,
+including units, ownership, or what a flag or event means when relevant.
+Related fields may share a comment if it explains each field's role.
+Describe how the class uses the field rather than repeating its name
+or type. Keep each comment directly above its assignment or group, with
+a blank line after the constructor docstring and between documented groups.
+
 `PromptQueue` keeps a private class logger shared by all instances.
 Keep the existing logger name and diagnostic behavior. Logging is for
 operator diagnostics, not for constructing a job's saved error.

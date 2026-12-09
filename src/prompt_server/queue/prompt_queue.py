@@ -52,19 +52,44 @@ class PromptQueue:
         events: JobEvents, *, max_concurrent_jobs: int = 1,
     ) -> None:
         """Bind the actor and initialize lifecycle and storage guards."""
+
+        # Jobs shares this backlog, but the queue opens and closes it:
         self._store = store
+
+        # Supply this runner to job handlers, not to the check worker:
         self._runner = runner
+
+        # Resolve stored agent names for startup validation and job dispatch:
         self._agents = agents
+
+        # Forward runner output to the console, including stderr that isn't saved:
         self._console = console
+
+        # Bound the number of buffered output chunks for each attempt:
         self._capacity = capacity
+
+        # Publish job events only after their corresponding store writes succeed:
         self._events = events
+
+        # Close the store only if startup successfully acquired it:
         self._store_started = False
+
+        # Block new claims while any attempt (job ID, enqueue sequence) has an unsaved outcome:
         self._terminal_blockers: set[tuple[int, int]] = set()
+
+        # Log once per claim outage, then reset after a successful check:
         self._claim_failed = False
+
+        # Stop new claims immediately. Interrupt active runners only when
+        # grace expires or an unexpected halt requires it:
         self._stop = asyncio.Event()
         self._interrupt = asyncio.Event()
+
+        # Let shutdown wait until all check workers have released their slots:
         self._settled = asyncio.Event()
         self._settled.set()
+
+        # Agent Proc schedules CheckForJobs messages, not stored job payloads:
         self._queue = AgentProc(AgentProcConfig(
             concurrent=True, concurrency=max_concurrent_jobs, on_halt=self._on_halt,
         ))

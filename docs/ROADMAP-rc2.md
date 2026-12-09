@@ -145,8 +145,10 @@ and omit empty sections:
 
 Give each class and method a short docstring. Comment imports by what
 they do in the file, grouping related imports when the comment covers
-their roles. This is part of reviewing the refactored files, not a
-separate cleanup of unrelated modules.
+their roles. Document instance fields at initialization in the same
+way, noting meaningful units, lifecycle ownership, or state transitions.
+This is part of reviewing the refactored files, not a separate cleanup
+of unrelated modules.
 
 ### 4.1. Queue-owned store lifecycle
 
