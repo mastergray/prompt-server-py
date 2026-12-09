@@ -148,7 +148,7 @@ async def test_job_cancel_and_claim_use_atomic_store_transition(store: PromptSto
         assert cancel == saved and saved.status == PromptJob.STATUS["CANCELLED"]
     else:
         assert claim == saved and saved.status == PromptJob.STATUS["PROCESSING"]
-        assert isinstance(cancel, JobOperationError) and cancel.code == "CANCEL_NOT_ALLOWED"
+        assert isinstance(cancel, JobOperationError) and cancel.label == "CANCEL_NOT_ALLOWED"
 
 
 @pytest.mark.asyncio

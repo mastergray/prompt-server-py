@@ -297,7 +297,7 @@ async def test_zero_shutdown_grace_still_waits_for_runner_cleanup_and_a_terminal
     finished = await backing.get(job["id"])
     assert run.stopped.is_set()
     assert finished is not None and finished.status == "ERROR"
-    assert finished.error is not None and finished.error.code == "PROMPT_INTERRUPTED"
+    assert finished.error is not None and finished.error.label == "PROMPT_INTERRUPTED"
 
 
 async def test_default_in_memory_store_does_not_survive_app_restart() -> None:

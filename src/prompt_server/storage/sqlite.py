@@ -13,7 +13,8 @@ from typing import Self, TypeVar  # Type the context return and the result of a 
 
 # Implement the shared store contract, records, and transition errors.
 from ..jobs.prompt_job import PromptJob
-from .store import JobError, JobFilters, JobOperationError, JobPage, PromptStore, StoreUnavailable
+from ..jobs.prompt_job_error import PromptJobError  # Use the shared saved and raised job error.
+from .store import JobFilters, JobPage, PromptStore, StoreUnavailable
 
 _T = TypeVar("_T")
 _SCHEMA = """
@@ -99,7 +100,7 @@ class SQLitePromptStore(PromptStore):
 
     async def recover_interrupted(self) -> None:
         """Preserve previews and mark all abandoned claims terminal in one transaction."""
-        interrupted = JobError.interrupted()
+        interrupted = PromptJobError.interrupted()
 
         def recover(db: sqlite3.Connection) -> None:
             """Apply the same saved error as live interruption without changing previews."""
@@ -107,7 +108,7 @@ class SQLitePromptStore(PromptStore):
                 """UPDATE jobs SET status = 'ERROR', error_code = ?,
                           error_message = ?, finished_at = ?
                    WHERE status = 'PROCESSING'""",
-                (interrupted.code, interrupted.message, _now()),
+                (interrupted.label, interrupted.message, _now()),
             )
 
         await self._run(recover, write=True)
@@ -199,7 +200,7 @@ class SQLitePromptStore(PromptStore):
         return await self._run(append, write=True)
 
     async def finish(
-        self, job_id: int, attempt: int, *, response: str | None = None, error: JobError | None = None,
+        self, job_id: int, attempt: int, *, response: str | None = None, error: PromptJobError | None = None,
     ) -> bool:
         """Commit the matching attempt's result or error and finish time."""
         if (response is None) == (error is None):
@@ -211,7 +212,7 @@ class SQLitePromptStore(PromptStore):
                           error_code = ?, error_message = ?, finished_at = ?
                    WHERE id = ? AND status = 'PROCESSING' AND enqueue_sequence = ?""",
                 (
-                    "ERROR" if error else "DONE", response, error.code if error else None,
+                    "ERROR" if error else "DONE", response, error.label if error else None,
                     error.message if error else None, _now(), _sqlite_id(job_id), _sqlite_id(attempt),
                 ),
             ).rowcount == 1
@@ -227,7 +228,7 @@ class SQLitePromptStore(PromptStore):
         def cancel(db: sqlite3.Connection) -> PromptJob:
             job = _require(db, job_id)
             if job.status != PromptJob.STATUS["PENDING"]:
-                raise JobOperationError("CANCEL_NOT_ALLOWED", "Only pending jobs can be cancelled.")
+                raise PromptJobError.cancel_not_allowed()
             db.execute("UPDATE jobs SET status = 'CANCELLED', finished_at = ? WHERE id = ?", (_now(), job.id))
             return _require(db, job.id)
 
@@ -238,7 +239,7 @@ class SQLitePromptStore(PromptStore):
         def retry(db: sqlite3.Connection) -> PromptJob:
             job = _require(db, job_id)
             if job.status != PromptJob.STATUS["ERROR"]:
-                raise JobOperationError("RETRY_NOT_ALLOWED", "Only failed jobs can be retried.")
+                raise PromptJobError.retry_not_allowed()
             db.execute(
                 """UPDATE jobs SET status = 'PENDING', response = '', error_code = NULL,
                           error_message = NULL, started_at = NULL, finished_at = NULL, enqueue_sequence = ?
@@ -348,7 +349,7 @@ def _read(db: sqlite3.Connection, job_id: int) -> PromptJob | None:
 def _require(db: sqlite3.Connection, job_id: int) -> PromptJob:
     job = _read(db, job_id)
     if job is None:
-        raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
+        raise PromptJobError.prompt_not_found()
     return job
 
 
@@ -361,7 +362,7 @@ def _job(row: sqlite3.Row) -> PromptJob:
     return PromptJob(
         id=row["id"], prompt=row["prompt"], agent=row["agent"], status=PromptJob.STATUS[row["status"]],
         response=row["response"],
-        error=JobError(row["error_code"], row["error_message"]) if row["error_code"] is not None else None,
+        error=PromptJobError(row["error_code"], row["error_message"]) if row["error_code"] is not None else None,
         created_at=datetime.fromisoformat(row["created_at"]),
         started_at=datetime.fromisoformat(row["started_at"]) if row["started_at"] else None,
         finished_at=datetime.fromisoformat(row["finished_at"]) if row["finished_at"] else None,

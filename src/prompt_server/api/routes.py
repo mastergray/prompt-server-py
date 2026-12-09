@@ -20,8 +20,9 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ..jobs.prompt_job_error import PromptJobError  # Use a stable job error for failures and rejections.
 from ..jobs.prompt_job import PromptJob
-from ..storage.store import JobFilters, JobOperationError, JobPage, StoreUnavailable
+from ..storage.store import JobFilters, JobPage, StoreUnavailable
 
 _RFC3339 = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
@@ -152,9 +153,9 @@ def install_error_handlers(app: FastAPI) -> None:
             return error_response(400, "INVALID_PROMPT", "The request body is invalid.")
         return error_response(400, "INVALID_QUERY", "A path or query parameter is invalid.")
 
-    @app.exception_handler(JobOperationError)
-    async def job_error(request: Request, error: JobOperationError) -> JSONResponse:
-        return error_response(_OPERATION_STATUS.get(error.code, 400), error.code, str(error))
+    @app.exception_handler(PromptJobError)
+    async def job_error(request: Request, error: PromptJobError) -> JSONResponse:
+        return error_response(_OPERATION_STATUS.get(error.label, 400), error.label, str(error))
 
     @app.exception_handler(StoreUnavailable)
     async def store_error(request: Request, error: StoreUnavailable) -> JSONResponse:
@@ -207,7 +208,7 @@ def serialize_job(job: PromptJob, *, metadata_only: bool = False) -> dict[str, o
         "id": job.id, "status": job.status_label, "created_at": job.created_at.isoformat(),
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
-        "error": {"code": job.error.code, "message": job.error.message} if job.error else None,
+        "error": {"code": job.error.label, "message": job.error.message} if job.error else None,
     }
     if not metadata_only:
         fields.update(prompt=job.prompt, response=job.response)

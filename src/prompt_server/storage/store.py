@@ -9,10 +9,12 @@ from types import SimpleNamespace  # Preserve attribute lookup for the legacy st
 from typing import Protocol  # Allow stores to implement the interface structurally.
 
 # Retain the existing storage imports for integrations using the old module.
-from ..jobs.job_error import JobError as JobError
 from ..jobs.prompt_job import PromptJob
+from ..jobs.prompt_job_error import PromptJobError  # Type persisted failures.
 
 Job = PromptJob
+JobError = PromptJobError
+JobOperationError = PromptJobError
 # Older Python integrations can still look up codes as JobStatus.DONE, etc.
 JobStatus = SimpleNamespace(**PromptJob.STATUS)
 
@@ -20,14 +22,6 @@ JobStatus = SimpleNamespace(**PromptJob.STATUS)
 class StoreUnavailable(RuntimeError):
     """The store cannot complete an operation."""
 
-
-class JobOperationError(ValueError):
-    """The requested transition is not permitted."""
-
-    def __init__(self, code: str, message: str) -> None:
-        """Pair a stable client error code with its public explanation."""
-        super().__init__(message)
-        self.code = code
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +86,7 @@ class PromptStore(Protocol):
         attempt: int,
         *,
         response: str | None = None,
-        error: JobError | None = None,
+        error: PromptJobError | None = None,
     ) -> bool:
         """Save a terminal result or error for the specified active attempt."""
         ...

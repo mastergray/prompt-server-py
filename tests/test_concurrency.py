@@ -255,6 +255,6 @@ async def test_concurrent_shutdown_drains_one_attempt_and_interrupts_the_other()
     assert completed is not None and completed.status == "DONE" and completed.response == "finished"
     assert not drain.cancelled and interrupt.cancelled and runner.active == 0
     assert stopped is not None and stopped.status == "ERROR" and stopped.response == "preserve this"
-    assert stopped.error is not None and stopped.error.code == "PROMPT_INTERRUPTED"
+    assert stopped.error is not None and stopped.error.label == "PROMPT_INTERRUPTED"
     assert unclaimed is not None and unclaimed.status == "PENDING"
     assert runner.calls == ["finish on shutdown", "interrupt on shutdown"]

@@ -91,7 +91,7 @@ async def test_queue_runs_without_console_or_sse_and_enforces_both_options() -> 
                 if failed.status_label == "ERROR" and completed.status_label == "DONE":
                     break
                 await asyncio.sleep(0)
-        assert failed.error.code == "RUNNER_FAILED"
+        assert failed.error.label == "RUNNER_FAILED"
         assert completed.response == "normal"
     finally:
         await queue.stop(grace_ms=0)

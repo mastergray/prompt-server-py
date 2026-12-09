@@ -125,7 +125,7 @@ async def test_shutdown_halts_agent_proc_before_releasing_an_occupied_slot(
     assert stopped is not None and queued is not None
     assert stopped.status == ("DONE" if graceful else "ERROR")
     if not graceful:
-        assert stopped.error is not None and stopped.error.code == "PROMPT_INTERRUPTED"
+        assert stopped.error is not None and stopped.error.label == "PROMPT_INTERRUPTED"
     assert busy.cancelled is not graceful
     assert busy.stopped.is_set() and runner.active == 0
     assert queued.status == "PENDING" and claimed == [active]

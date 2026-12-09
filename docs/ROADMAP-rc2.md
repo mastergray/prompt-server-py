@@ -379,6 +379,24 @@ Verify existing custom routes can submit, read, list, cancel, and retry
 through `JobsDependency`. Reuse the queue lifecycle, restart, and SSE
 regressions before qualifying the change.
 
+### 4.7. Unify PromptJobError codes
+
+**Status** — Implemented. The tests landed first in `3e2f041`.
+
+Replace the separate `PromptJobOperationError` type with
+`PromptJobError`. Define the `PromptJobError.CODE` class dictionary and
+use the positive integer identifiers 1 through 8 specified in the
+[RC.2 spec](spec-rc2.md#promptjoberror-codes). Preserve the existing
+labels in SQLite, HTTP, and SSE. Save errors when attempts fail and
+raise them when operations are rejected. Keep the HTTP response status
+mapping in the API.
+
+Commit tests before implementation. Cover the exact code map, saved
+error round trips in both stores, and unchanged HTTP and SSE error
+labels. Verify the existing HTTP rejection statuses and that rejection
+does not mutate the job. Test `AGENT_NOT_REGISTERED` as both a saved
+attempt failure and a raised rejection.
+
 Review and push the updated `rc.2` branch before merging into `main`. Once the
 candidate is accepted, merge it, update the release version on `main`,
 and tag the resulting commit `v0.1.0-rc.2`. Then push `main` and the tag.

@@ -422,14 +422,44 @@ existing FIFO, overflow, and close behavior.
 Keep the existing logger name and diagnostic behavior. Logging is for
 operator diagnostics, not for constructing a job's saved error.
 
-`JobError` owns the standard saved job error records. Define named static
-factories on `JobError` for `interrupted()`, `runner_failed()`,
+### PromptJobError codes
+
+`PromptJobError` is the single type for saved attempt failures and rejected
+job operations. Store the integer in its `code` field and keep a
+client-safe `message`. Define a `PromptJobError.CODE` class dictionary
+that maps stable labels to positive integers, following the pattern of
+`PromptJob.STATUS`. Error identifiers are independent of job statuses
+and HTTP status codes.
+
+| Error label | Integer code | Current use |
+| --- | ---: | --- |
+| `PROMPT_INTERRUPTED` | 1 | Saved attempt failure |
+| `RUNNER_FAILED` | 2 | Saved attempt failure, including output overflow |
+| `STORE_FAILED` | 3 | Saved attempt failure when runner output could not be written |
+| `AGENT_NOT_REGISTERED` | 4 | Saved attempt failure or raised operation rejection (HTTP 409) |
+| `INVALID_PROMPT` | 5 | Raised operation rejection (HTTP 400) |
+| `PROMPT_NOT_FOUND` | 6 | Raised operation rejection (HTTP 404) |
+| `CANCEL_NOT_ALLOWED` | 7 | Raised operation rejection (HTTP 409) |
+| `RETRY_NOT_ALLOWED` | 8 | Raised operation rejection (HTTP 409) |
+
+Replace the separate `PromptJobOperationError` type. Whether an error is
+saved or raised depends on the call site, not its code. Saving a failed
+attempt records the error and moves the job to `ERROR`. Raising an error
+to reject a request does not change the job. The HTTP route maps raised
+error labels to response statuses.
+
+Use the existing string labels in persistence, HTTP, and SSE. Resolve
+saved labels to integer codes when reading saved errors, with no SQLite
+schema or wire-format change.
+
+Define named static
+factories on `PromptJobError` for `interrupted()`, `runner_failed()`,
 `output_overflow()`, `output_store_failed()`, and
-`agent_not_registered()`. A factory returns a `JobError` rather than
+`agent_not_registered()`. A factory returns a `PromptJobError` rather than
 raising an exception. If a factory needs runtime details, pass them as
 arguments. The code that detects a failure chooses the factory. Both
 live interruption in `PromptQueue` and SQLite startup recovery use
-`JobError.interrupted()`.
+`PromptJobError.interrupted()`.
 
 Preserve the existing saved codes and messages, including
 `RUNNER_FAILED` for output overflow. Keep private diagnostics out of

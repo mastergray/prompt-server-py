@@ -11,7 +11,8 @@ from itertools import count  # Assign job IDs and independent attempt sequences.
 
 # Apply the same storage contract, job records, and transition errors as SQLite.
 from ..jobs.prompt_job import PromptJob
-from .store import JobError, JobFilters, JobOperationError, JobPage, PromptStore
+from ..jobs.prompt_job_error import PromptJobError  # Use the shared saved and raised job error.
+from .store import JobFilters, JobPage, PromptStore
 
 
 class MockStore(PromptStore):
@@ -115,7 +116,7 @@ class MockStore(PromptStore):
         attempt: int,
         *,
         response: str | None = None,
-        error: JobError | None = None,
+        error: PromptJobError | None = None,
     ) -> bool:
         """Finish the matching active attempt and record its final snapshot."""
         if (response is None) == (error is None):
@@ -142,7 +143,7 @@ class MockStore(PromptStore):
         async with self._lock:
             job = self._require(job_id)
             if job.status != PromptJob.STATUS["PENDING"]:
-                raise JobOperationError("CANCEL_NOT_ALLOWED", "Only pending jobs can be cancelled.")
+                raise PromptJobError.cancel_not_allowed()
             self._pending.remove(job_id)
             job.status = PromptJob.STATUS["CANCELLED"]
             job.finished_at = datetime.now(UTC)
@@ -153,7 +154,7 @@ class MockStore(PromptStore):
         async with self._lock:
             job = self._require(job_id)
             if job.status != PromptJob.STATUS["ERROR"]:
-                raise JobOperationError("RETRY_NOT_ALLOWED", "Only failed jobs can be retried.")
+                raise PromptJobError.retry_not_allowed()
             job.status = PromptJob.STATUS["PENDING"]
             job.response = ""
             job.error = None
@@ -178,7 +179,7 @@ class MockStore(PromptStore):
         """Resolve a job or raise the public not-found error."""
         job = self._jobs.get(job_id)
         if job is None:
-            raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
+            raise PromptJobError.prompt_not_found()
         return job
 
 
@@ -186,7 +187,7 @@ def _matches(job: PromptJob, filters: JobFilters) -> bool:
     """Check whether a job belongs in the requested history page."""
     return (
         (not filters.statuses or job.status in filters.statuses)
-        and (filters.error_code is None or (job.error is not None and job.error.code == filters.error_code))
+        and (filters.error_code is None or (job.error is not None and job.error.label == filters.error_code))
         and (filters.created_from is None or job.created_at >= filters.created_from)
         and (filters.created_before is None or job.created_at < filters.created_before)
     )

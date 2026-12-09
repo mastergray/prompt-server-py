@@ -128,7 +128,7 @@ async def test_live_runner_is_reaped_after_shutdown(tmp_path: Path, provider: st
     assert_reaped(pid)
     saved = await store.get(accepted["id"])
     assert saved is not None and saved.status == "ERROR"
-    assert saved.error is not None and saved.error.code == "PROMPT_INTERRUPTED"
+    assert saved.error is not None and saved.error.label == "PROMPT_INTERRUPTED"
 
 
 async def wait_for_cli(client: httpx.AsyncClient, job_id: int, pid_file: Path, executable: Path) -> int:

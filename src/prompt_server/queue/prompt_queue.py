@@ -10,10 +10,10 @@ from typing import ClassVar, Self  # Mark queue constants and preserve fluent re
 
 from agent_proc import AgentProc, AgentProcConfig  # Configure the single scheduling worker.
 
-from ..jobs.job_error import JobError  # Construct the public error saved on failed jobs.
+from ..jobs.prompt_job_error import PromptJobError  # Construct the public error saved on failed jobs.
 from ..jobs.prompt_job import PromptJob  # Manage stored jobs and attempts.
 from ..server.config import ConfigurationError  # Reject unresolved pending handlers at startup.
-from ..storage.store import JobFilters, JobOperationError, JobPage, PromptStore, StoreUnavailable  # Type the store boundary.
+from ..storage.store import JobFilters, JobPage, PromptStore, StoreUnavailable  # Type the store boundary.
 from .agents import Agent, register_handler  # Validate and store named job handlers.
 from .agents.prompt_agent import CheckForWork, PromptAgent, RunPrompt  # Bind and wake the worker.
 from .prompt_output import OutputListener, OutputSink, PromptOutput, PromptOutputEvent  # Handle raw output.
@@ -136,7 +136,7 @@ class PromptQueue:
         """Read the latest job snapshot or report that the job does not exist."""
         job = await PromptJob.get(self._store, job_id)
         if job is None:
-            raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
+            raise PromptJobError.prompt_not_found()
         return job
 
     async def list_jobs(
@@ -156,7 +156,7 @@ class PromptQueue:
         self._ensure_accepting()
         job = await self.read(job_id)
         if job.status != PromptJob.STATUS["ERROR"]:
-            raise JobOperationError("RETRY_NOT_ALLOWED", "Only failed jobs can be retried.")
+            raise PromptJobError.retry_not_allowed()
         self._require_agent(job.agent)
         return await self._persist_and_check(job.retry(self._store))
 
@@ -183,18 +183,18 @@ class PromptQueue:
     def _require_agent(self, name: str) -> None:
         """Reject an assignment if no handler can run it."""
         if not self.is_agent_registered(name):
-            raise JobOperationError("AGENT_NOT_REGISTERED", "The assigned agent is not registered.")
+            raise PromptJobError.agent_not_registered()
 
     def _validate_prompt(self, prompt: str) -> None:
         """Require nonblank UTF-8 text within the configured job size limit."""
         if not isinstance(prompt, str) or not prompt.strip() or "\x00" in prompt:
-            raise JobOperationError("INVALID_PROMPT", "A nonblank prompt without NUL is required.")
+            raise PromptJobError.invalid_prompt("A nonblank prompt without NUL is required.")
         try:
             size = len(prompt.encode("utf-8"))
         except UnicodeError:
-            raise JobOperationError("INVALID_PROMPT", "The prompt is not valid UTF-8 text.") from None
+            raise PromptJobError.invalid_prompt("The prompt is not valid UTF-8 text.") from None
         if size > self._options.max_prompt_bytes:
-            raise JobOperationError("INVALID_PROMPT", "The prompt exceeds the byte limit.")
+            raise PromptJobError.invalid_prompt("The prompt exceeds the byte limit.")
 
     async def _persist_and_check(self, write: Awaitable[PromptJob]) -> PromptJob:
         """Request a worker check once the store write settles, even on cancellation."""
@@ -280,7 +280,7 @@ class PromptQueue:
         """Supervise the claimed job and save its result before requesting more work."""
         handler = self._agents.get(job.agent)
         if self._stop.is_set():
-            result = JobError.interrupted()
+            result = PromptJobError.interrupted()
         elif handler is not None:
             async def run_custom(emit: OutputSink) -> str:
                 """Call the explicitly registered handler with the configured runner."""
@@ -291,12 +291,12 @@ class PromptQueue:
             result = await self._execute_attempt(job, run_prompt)
         else:
             self._logger.error("Job %d references unregistered agent %r.", job.id, job.agent)
-            result = JobError.agent_not_registered()
+            result = PromptJobError.agent_not_registered()
 
         await self._finish(job, result)
         self.check_for_jobs()
 
-    async def _execute_attempt(self, job: PromptJob, run_prompt: RunPrompt) -> str | JobError:
+    async def _execute_attempt(self, job: PromptJob, run_prompt: RunPrompt) -> str | PromptJobError:
         """Supervise one runner and its output consumer through cleanup."""
         # The runner callback cannot await. A separate consumer drains its
         # queue, while the attempt owns cancellation and waits for cleanup.
@@ -321,17 +321,17 @@ class PromptQueue:
                 await consumer
             except StoreUnavailable:
                 self._logger.error("The store could not save output for job %d.", job.id)
-                return JobError.output_store_failed()
+                return PromptJobError.output_store_failed()
             except Exception:
                 self._logger.error("The output consumer failed for job %d.", job.id)
-                return JobError.runner_failed()
+                return PromptJobError.runner_failed()
             if output.overflowed:
                 self._logger.error("The runner output buffer filled up for job %d.", job.id)
-                return JobError.output_overflow()
+                return PromptJobError.output_overflow()
             if interrupted or isinstance(produced, asyncio.CancelledError):
-                return JobError.interrupted()
+                return PromptJobError.interrupted()
             if not isinstance(produced, str):
-                return JobError.runner_failed()
+                return PromptJobError.runner_failed()
             return produced
         finally:
             for task in (producer, consumer, overflow, interrupt):
@@ -368,7 +368,7 @@ class PromptQueue:
 
     # Terminal persistence and store retries
 
-    async def _finish(self, job: PromptJob, result: str | JobError) -> None:
+    async def _finish(self, job: PromptJob, result: str | PromptJobError) -> None:
         """Save the outcome, retrying the write rather than rerunning the job."""
         reported = False
         while True:
@@ -392,10 +392,10 @@ class PromptQueue:
                     await self._stop.wait()
                 return
 
-    async def _save_terminal(self, job: PromptJob, result: str | JobError) -> bool:
+    async def _save_terminal(self, job: PromptJob, result: str | PromptJobError) -> bool:
         """Attempt the terminal write and update the barrier on new claims."""
         response = result if isinstance(result, str) else None
-        error = result if isinstance(result, JobError) else None
+        error = result if isinstance(result, PromptJobError) else None
         key = (job.id, job.enqueue_sequence)
         async with self._transition:
             try:

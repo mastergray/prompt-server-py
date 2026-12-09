@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime  # Type the job's submission and attempt timestamps.
 from typing import TYPE_CHECKING, ClassVar  # Share status codes without adding fields to snapshots.
 
-from .job_error import JobError  # Describe a failed attempt without a private exception.
+from .prompt_job_error import PromptJobError  # Describe a failed attempt without a private exception.
 
 if TYPE_CHECKING:
     from ..storage.store import JobFilters, JobPage, PromptStore  # Type the explicitly supplied store.
@@ -40,7 +40,7 @@ class PromptJob:
         agent: str,
         status: int,
         response: str,
-        error: JobError | None,
+        error: PromptJobError | None,
         created_at: datetime,
         started_at: datetime | None,
         finished_at: datetime | None,
@@ -90,7 +90,7 @@ class PromptJob:
         return await store.append_response(self.id, self.enqueue_sequence, chunk)
 
     async def finish(
-        self, store: PromptStore, *, response: str | None = None, error: JobError | None = None,
+        self, store: PromptStore, *, response: str | None = None, error: PromptJobError | None = None,
     ) -> bool:
         """Save a terminal result only if this snapshot identifies the active attempt."""
         return await store.finish(self.id, self.enqueue_sequence, response=response, error=error)

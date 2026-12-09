@@ -34,9 +34,10 @@ registered handler in the same slot.
 - `PromptQueueOptions` groups the prompt size and per-attempt chunk
   limits with worker concurrency without changing server configuration
   names.
-- `JobError` owns the standard saved failure records. Live shutdown and
-  SQLite recovery share the same interruption factory without changing
-  the saved code or message.
+- `PromptJobError` is used for saved failures and rejected operations.
+  Python uses the stable integer `error.code`. Persistence, HTTP, and SSE
+  continue to use `error.label`. The old error type names are aliases for
+  this one class.
 - `PromptServer` and `create_server()` accept configured `store=` and
   `runner=` instances. Explicit instances bypass legacy profile
   selection for that dependency.

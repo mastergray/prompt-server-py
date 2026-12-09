@@ -8,9 +8,9 @@ from collections.abc import Awaitable, Callable  # Type write operations and the
 from dataclasses import dataclass  # Carry only the data that changed on a job.
 from typing import TypeVar  # Type generic commit results.
 
-from ..jobs.job_error import JobError  # Publish the public failure record.
+from ..jobs.prompt_job_error import PromptJobError  # Publish the public failure record.
 from ..jobs.prompt_job import PromptJob  # Describe snapshots and transitions.
-from .store import JobFilters, JobOperationError, JobPage, PromptStore, StoreUnavailable  # Adapt the store contract.
+from .store import JobFilters, JobPage, PromptStore, StoreUnavailable  # Adapt the store contract.
 
 _T = TypeVar("_T")
 
@@ -84,7 +84,7 @@ class ObservedPromptStore:
         )
 
     async def finish(
-        self, job_id: int, attempt: int, *, response: str | None = None, error: JobError | None = None,
+        self, job_id: int, attempt: int, *, response: str | None = None, error: PromptJobError | None = None,
     ) -> bool:
         """Publish the saved terminal result without doing a second read."""
         return await self._commit(
@@ -110,7 +110,7 @@ class ObservedPromptStore:
                 raise StoreUnavailable("Job events are shutting down.")
             job = await self._store.get(job_id)
             if job is None:
-                raise JobOperationError("PROMPT_NOT_FOUND", "No job has that ID.")
+                raise PromptJobError.prompt_not_found()
             if job.status in PromptJob.TERMINAL_STATUSES:
                 return job, None
             listener: asyncio.Queue[JobChange | None] = asyncio.Queue(maxsize=self._subscriber_capacity)
@@ -200,4 +200,4 @@ class JobChange:
     # Carry state and any terminal result for a status update:
     status: int | None = None
     response: str | None = None
-    error: JobError | None = None
+    error: PromptJobError | None = None

@@ -95,7 +95,7 @@ async def test_claim_and_cancel_cannot_both_win(store: PromptStore) -> None:
         assert saved.status == "CANCELLED" and saved.finished_at is not None
     else:
         assert claimed == saved and saved.status == "PROCESSING"
-        assert isinstance(cancelled, JobOperationError) and cancelled.code == "CANCEL_NOT_ALLOWED"
+        assert isinstance(cancelled, JobOperationError) and cancelled.label == "CANCEL_NOT_ALLOWED"
 
 
 async def test_final_response_replaces_preview_and_terminal_state_is_guarded(store: PromptStore) -> None:
@@ -141,7 +141,7 @@ async def test_simultaneous_retries_requeue_only_once(store: PromptStore) -> Non
     results = await compete(*(lambda: store.retry_failed(failed.id) for _ in range(2)))
     assert sum(isinstance(result, PromptStoreRecord) for result in results) == 1
     errors = [result for result in results if isinstance(result, JobOperationError)]
-    assert len(errors) == 1 and errors[0].code == "RETRY_NOT_ALLOWED"
+    assert len(errors) == 1 and errors[0].label == "RETRY_NOT_ALLOWED"
     assert (await claim(store)).id == failed.id
     assert await store.claim_next() is None
 
@@ -151,16 +151,16 @@ async def test_missing_ids_and_disallowed_transitions_do_not_mutate_jobs(store: 
     for operation in (store.cancel_pending, store.retry_failed):
         with pytest.raises(JobOperationError) as missing:
             await operation(pending.id + 1)
-        assert missing.value.code == "PROMPT_NOT_FOUND"
+        assert missing.value.label == "PROMPT_NOT_FOUND"
     with pytest.raises(JobOperationError) as retry:
         await store.retry_failed(pending.id)
-    assert retry.value.code == "RETRY_NOT_ALLOWED"
+    assert retry.value.label == "RETRY_NOT_ALLOWED"
     assert await store.get(pending.id) == pending
     cancelled = await store.cancel_pending(pending.id)
     assert cancelled.status == "CANCELLED" and cancelled.finished_at is not None
     with pytest.raises(JobOperationError) as cancel:
         await store.cancel_pending(pending.id)
-    assert cancel.value.code == "CANCEL_NOT_ALLOWED"
+    assert cancel.value.label == "CANCEL_NOT_ALLOWED"
     assert await store.get(pending.id) == cancelled
 
 
@@ -188,7 +188,7 @@ async def test_filtered_pagination_uses_id_order_and_original_creation_time(stor
     assert ending.next_before_id is None
     filters = PromptStoreFilters(
         statuses=frozenset({"ERROR", "CANCELLED"}),
-        error_code=FAILURE.code,
+        error_code=FAILURE.label,
         created_from=new.created_at,
         created_before=new.created_at + timedelta(seconds=1),
     )

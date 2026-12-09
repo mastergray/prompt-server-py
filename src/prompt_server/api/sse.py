@@ -12,7 +12,7 @@ from fastapi import Request  # Resolve the application-owned change feed.
 from starlette.responses import StreamingResponse  # Send frames without assembling a full response body.
 from starlette.types import Receive, Scope, Send  # Release subscriptions when an ASGI response ends.
 
-from ..jobs.job_error import JobError  # Encode public job errors.
+from ..jobs.prompt_job_error import PromptJobError  # Encode public job errors.
 from ..jobs.prompt_job import PromptJob  # Serialize job snapshots and state changes.
 from ..storage.observed_store import JobChange, ObservedPromptStore  # Subscribe to saved updates by job ID.
 from .routes import serialize_job  # Use the same snapshot as ordinary HTTP reads.
@@ -106,13 +106,13 @@ def _project(change: JobChange) -> Event:
     return _status(change.job_id, change.status, change.response, change.error)
 
 
-def _status(job_id: int, status: int, response: str | None, error: JobError | None) -> Event:
+def _status(job_id: int, status: int, response: str | None, error: PromptJobError | None) -> Event:
     """Encode a state transition with only its existing public fields."""
     payload: dict[str, object] = {"id": job_id, "status": PromptJob.label_for_status(status)}
     if status == PromptJob.STATUS["DONE"]:
         payload["response"] = response
     elif error is not None:
-        payload["error"] = {"code": error.code, "message": error.message}
+        payload["error"] = {"code": error.label, "message": error.message}
     return Event(job_id, "status", payload, terminal=status in PromptJob.TERMINAL_STATUSES)
 
 
