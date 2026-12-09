@@ -31,6 +31,15 @@ dispatches each claimed prompt directly to its registered handler.
 - `JobError` owns the standard saved failure records. Live shutdown and
   SQLite recovery share the same interruption factory without changing
   the saved code or message.
+- `PromptServer` and `create_server()` accept configured `store=` and
+  `runner=` instances. Explicit instances bypass legacy profile
+  selection for that dependency.
+- `PromptQueue` opens and closes the store it shares with `Jobs`.
+  Startup recovers abandoned SQLite attempts before dispatch. Shutdown
+  keeps the store available through the last terminal write.
+- `MockStore` is the default in-memory store. A new instance starts
+  empty. Reusing an instance across sequential lifespans retains its
+  in-process history.
 
 ## Upgrading from RC.1
 
@@ -76,15 +85,29 @@ async def handle(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
 server.agent("custom", handle)
 ```
 
+### Direct Python composition
+
+| Earlier pattern | RC.2 direct composition |
+| --- | --- |
+| `runner_factory=build_runner` | Build the runner in your application and pass `runner=configured_runner`. |
+| `store_factory=build_store` | Pass `store=configured_store` without opening it first. |
+| `MemoryPromptStore` | Import `MockStore` from `prompt_server` or `prompt_server.storage.mock_store`. |
+| Custom store | Implement the existing job operations plus async `start()` and `close()`. A durable store handles recovery in `start()`. |
+
+The factory keywords remain available during this transition. Do not
+supply both an instance and its corresponding factory. The existing
+CLI configuration still works, and there is no new configuration
+format for instances or handlers. HTTP, SSE, SQLite job records, and
+the Python agent handler signature are unchanged.
+
 ## Qualification
 
-- Prompt Server passed 183 local tests and both Docker restart checks.
-- Authenticated Claude Sonnet and Codex CLIs each passed five live tests
-  covering saved output, final results, SSE, overlapping jobs, and cleanup.
-- All 210 offline tests passed in a temporary copy of `rag-db-py` at
-  `3c2fe25` after updating its imports, including `PromptOutputEvent`,
-  and migrating the handlers to keyword-only `runner` and `emit`
-  against this branch's Prompt Server source. The tracked RAG DB
-  repository and its dependency pin were
-  unchanged. The downstream PostgreSQL, browser, and live-host suites
-  were not part of this check.
+- All 190 local Prompt Server tests and both Docker restart scenarios
+  passed.
+- All 10 opt-in live tests passed with authenticated Claude Sonnet
+  and Codex CLIs.
+- All 210 offline `rag-db-py` tests passed in a temporary copy based on
+  `3c2fe25`, with updated imports and handler signatures, using the
+  direct constructor. The downstream repository and dependency pin
+  were not changed. Its PostgreSQL, browser, and live-host suites were
+  not part of this check.

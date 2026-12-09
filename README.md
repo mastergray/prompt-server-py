@@ -8,11 +8,9 @@ model provider. Custom routes and agents share the same queue,
 authentication, and job API.
 
 See the [server spec](docs/spec.md) for the public contract and the
-[RC.2 spec](docs/spec-rc2.md) for the execution changes. The
+[RC.2 spec](docs/spec-rc2.md) for the execution and composition changes. The
 [RC.2 roadmap](docs/ROADMAP-rc2.md) tracks verification and deferred work.
 See the [RC.2 release notes](docs/RELEASE-rc2.md) for the upgrade summary.
-The [RC.3 spec](docs/spec-rc3.md) and
-[migration notes](docs/RELEASE-rc3.md) cover direct Python composition.
 
 ## Quick start
 

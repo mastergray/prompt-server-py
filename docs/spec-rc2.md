@@ -37,7 +37,7 @@ async def handler(prompt: str, *, runner: Runner, emit: OutputSink) -> str:
     ...
 ```
 
-This replaces both the RC.1 startup factory contract and the
+This replaces both the RC.1 agent startup factory contract and the
 Prompt Server `AgentContext` used in earlier RC.2 drafts. Remove that
 wrapper and its public export. Do not support both handler signatures.
 The server snapshots the registry when building the app and does not
@@ -59,8 +59,9 @@ route unchanged so existing jobs still resolve after an upgrade.
 composition layer supplies registrations to `PromptQueue`. The queue
 does not add a built-in agent on its own.
 
-`PromptServer` creates one configured runner at startup and supplies it
-to `PromptQueue`. A handler can call that runner, reuse it, or ignore it.
+`PromptServer` supplies a shared runner to `PromptQueue`, either from a
+configured instance or from the legacy settings path. A handler can call
+that runner, reuse it, or ignore it.
 The built-in handler passes the stored text through with
 `await runner.run(prompt, emit=emit)`.
 
@@ -72,6 +73,76 @@ The built-in handler passes the stored text through with
 
 All profiles work with the same built-in agent. The mock is a runner,
 not a separate agent or a fallback for a failed live runner.
+
+## Compose the server with instances
+
+Let Python applications pass configured dependencies to `PromptServer`.
+
+```python
+server = PromptServer(settings, store=sqlite_store, runner=configured_runner)
+```
+
+`store` implements `PromptStore` and `runner` implements `Runner`.
+Applications can supply their own implementations without registering a
+backend name or writing a factory just to hand over an instance. The
+server wires these instances into the app without opening the store or
+running a job during construction or `.build()`. Listener settings,
+authentication, and execution limits remain server settings.
+
+If no store or legacy store profile is supplied, use a new `MockStore` from
+`storage/mock_store.py`. It is an in-memory `PromptStore` that implements
+the same job operations, FIFO claims, and attempt guards as a durable
+store. It needs no external I/O and does not persist across process
+restarts. The store default does not select a runner.
+
+Agent handlers are Python functions. Register them in Python with
+`PromptServer.agent(name, handler)`. Direct Python composition is the
+scope of this change. The existing JSON launcher continues to work.
+
+Keep Claude, Codex, and mock runner support. Provider setup must still
+keep the server's bearer token out of the child environment.
+
+### Compatibility with settings and factories
+
+`create_server()` accepts the same instances and forwards them to
+`PromptServer`. For RC.2, retain `runner_factory`,
+`store_factory`, and the existing settings-based defaults for callers
+that do not supply an instance. The default live profile remains
+Claude Sonnet. Do not pass both a runner and its factory, or both a
+store and its factory. An explicit instance bypasses that dependency's
+legacy profile selection. The caller remains responsible for configuring
+any runner instance it supplies.
+
+## One store, one lifecycle owner
+
+`Jobs` and `PromptQueue` share the same `PromptStore` instance and
+interface. `Jobs` uses it for submission, reads, cancellation, and
+retry. Only `PromptQueue` claims and executes jobs, saves output, and
+writes attempt outcomes. Hive Queue still carries `CheckForJobs`, not
+job payloads.
+
+`PromptQueue` owns starting and closing the store. Use one async
+lifecycle contract for memory, SQLite, and custom stores. The store
+implements its backend-specific setup and recovery. `PromptQueue` does
+not branch on the backend type.
+
+An explicitly supplied store can be used across sequential server
+lifespans, with only one queue owning it at a time. Reopening the same
+`MockStore` retains its history in process. A new instance is empty.
+
+1. **Startup.** The server validates its settings and token. The queue
+   starts the store, checks that pending jobs have registered handlers,
+   and starts dispatch. A durable store recovers abandoned attempts as
+   interrupted without retrying them. HTTP becomes ready only after
+   startup succeeds. If validation or queue startup fails after the
+   store opens, close it and leave pending jobs unclaimed.
+2. **Running.** The store remains available to the job service and queue.
+   A successful submit or retry is still committed before the queue is
+   signaled. No HTTP mutation executes an agent inline.
+3. **Shutdown.** Stop admitting HTTP mutations and new claims. Let the
+   queue drain or interrupt active attempts under the existing grace
+   policy. Keep the store open through output and terminal writes, then
+   close it.
 
 ## Queue layout and live output
 
@@ -203,9 +274,9 @@ but does not cancel or await active workers. Prompt Server still owns the
 configured grace period, interruption and reaping, and final writes. This
 draft does not add a public halt endpoint or change job cancellation.
 
-Bootstrap opens the store, recovers interrupted SQLite attempts as
-`ERROR` with `PROMPT_INTERRUPTED`, validates the agents for saved pending
-jobs, and registers the execution actor. If a pending job's agent is
+`PromptQueue` starts the store and validates the agents for saved pending
+jobs before starting the execution actor. SQLite startup recovers
+interrupted attempts as `ERROR` with `PROMPT_INTERRUPTED`. If a pending job's agent is
 missing, fail startup and leave that job pending. Activate Agent Proc and
 signal work availability after recovery, before accepting new work.
 Do not run an agent inline or copy pending jobs into Hive Queue.
@@ -257,6 +328,17 @@ previously interrupted attempt.
    and that live interruption and SQLite recovery still record the same
    error. Reuse the existing failure and SSE tests. Review the class order,
    import comments, and logger placement in `prompt_queue.py`.
+10. Verify store startup finishes before requests or claims, and shutdown
+    keeps the store open through the final write. Exercise a custom store
+    and runner through the real prompt route and verify legacy launcher
+    behavior remains intact.
 
 No multi-process scheduling, new persistence backend, or Hive Queue API
 changes are in scope for this candidate.
+
+## Future Considerations
+
+- **JSON configuration for instances.** Consider a data-only format
+  for constructing configured store and runner instances. Agent handlers
+  would still be defined and registered in Python. JSON-based
+  construction is not part of this candidate's milestones.
