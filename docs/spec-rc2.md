@@ -81,16 +81,46 @@ wrapper and its public export. Do not support both handler signatures.
 The server snapshots the registry when building the app and does not
 call a handler until its job is claimed.
 
-Register the single queue-facing `prompt_agent` entry point through
-Agent Proc's inherited Hive Queue worker API. Use the worker context
-to read `CheckForWork` and release the slot. Do not register a separate
-wake-up worker or bind a dummy `_DispatchOnlyRunner`. Agent Proc's
-own `AgentContext` is unchanged and is not needed for this entry point.
-The entry point is separate from the existing Python handler signature.
-It invokes the selected handler with the stored prompt, the real shared
-runner, and the attempt's output callback. It does not send another
-message to run that handler. Registering a custom handler does not add
-another worker.
+### Queue-owned handler registration
+
+In Milestone 4.5, construct `PromptQueue(store, runner, options=...)`
+without a handler mapping. The queue owns its registry and exposes
+`queue.agent(name, handler)` for explicit registration before startup.
+`PromptServer.agent(name, handler)` stays unchanged for callers. Each
+built app keeps its registration snapshot and registers those handlers
+on its queue before starting it. Later changes to the server builder
+do not affect an app that has already been built.
+
+Reject invalid or duplicate names and non-async handlers. Freeze
+registration when queue startup begins, before awaiting store startup
+or validating pending jobs. Use the same frozen registry to validate
+pending jobs, check HTTP submissions and retries, and select the
+handler for each claimed job. Registering a handler does not invoke it
+or create another execution worker.
+
+### Queue-facing prompt agent
+
+In Milestone 4.5, define `PromptAgent` in `agents/prompt_agent.py`.
+The class owns `AGENT_ID = "prompt_agent"` and two class methods.
+`registerTo(agent_proc)` binds `cls.worker` to `cls.AGENT_ID`
+using Agent Proc's inherited Hive Queue worker API. `worker(context)`
+handles `CheckForWork` for that queue and releases the worker slot
+even if execution fails.
+
+`PromptQueue` calls `PromptAgent.registerTo(agent_proc)` during
+initialization and addresses wake-ups to `PromptAgent.AGENT_ID`.
+Do not instantiate `PromptAgent`, create a singleton object, or
+store queue-specific state on the class. Execution state stays with
+the queue that received the message. Do not register a separate
+wake-up worker or bind a dummy `_DispatchOnlyRunner`.
+
+The worker entry point is separate from the existing Python handler
+signature. It delegates to the receiving queue to claim a job and
+invoke its selected handler with the stored prompt, the real shared
+runner, and the attempt's output callback, all in the same slot.
+The worker ID `"prompt_agent"` is not the stored default handler
+name `"prompt"`. Registering a custom handler does not add another
+worker.
 
 ### Built-in agent and runner profiles
 
@@ -200,7 +230,7 @@ adding standalone `contracts.py` modules.
 | `runner/prompt_runner.py` | Define `PromptRunner`, the adapter over Agent Proc's existing Claude and Codex CLI runners, alongside the shared `Runner` interface. Do not implement separate live provider runners. |
 | `runner/mock_runner.py` | Define `MockRunner`, the local profile that implements the same runner interface without using a model provider. |
 | `agents/__init__.py` | Define the `Agent` handler signature without a Prompt Server context wrapper. |
-| `agents/prompt_agent.py` | Define the built-in `prompt_agent` handler and its queue-facing entry point. Give other built-in handlers their own files as they are added. |
+| `agents/prompt_agent.py` | Define the built-in `prompt_agent` handler and the `PromptAgent` class that registers and receives work. Give other built-in handlers their own files as they are added. |
 
 A `PromptOutputEvent` is one chunk of a runner's streamed response. It
 contains a `stdout` or `stderr` stream label and the chunk text.

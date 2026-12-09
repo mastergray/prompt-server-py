@@ -273,6 +273,37 @@ docstrings, import comments, and field documentation. Reuse the
 existing FIFO drain, overflow, and close tests to confirm the style
 changes preserve behavior.
 
+### 4.5. Queue handler and worker registration
+
+**Status** — Planned.
+
+Replace the constructor's handler mapping with
+`PromptQueue.agent(name, handler)`. The queue owns the registry and
+freezes it when startup begins. `PromptServer` registers handlers
+from the built app's snapshot before starting the queue. Preserve
+the public `PromptServer.agent(...)` flow, the built-in `"prompt"`
+handler binding in `create_server()`, and the existing async handler
+signature.
+
+Move the worker ID and registration into `PromptAgent` in
+`agents/prompt_agent.py`. Define `AGENT_ID = "prompt_agent"` and
+the `registerTo(agent_proc)` and `worker(context)` class methods.
+Have `PromptQueue` call `PromptAgent.registerTo(agent_proc)` at
+initialization and send `CheckForWork` to `PromptAgent.AGENT_ID`.
+Replace the inline worker binding without introducing a
+`PromptAgent` instance or storing per-queue state on the class.
+
+Commit acceptance tests first. Update the 4.4 constructor test to
+remove `agents` from the signature. Verify explicit registration,
+rejection of invalid or duplicate registrations, and rejection of
+late registrations even while store startup is waiting. Verify that
+the built app keeps its handler snapshot and that the queue uses the
+same registry for pending-job validation and for dispatch to default
+and custom handlers. Verify class-level worker registration uses the
+declared ID, wake-ups stay isolated across two queue instances, and
+the worker releases its slot when execution fails. Reuse the
+submission and retry regressions.
+
 Review and push the updated `rc.2` branch before merging into `main`. Once the
 candidate is accepted, merge it, update the release version on `main`,
 and tag the resulting commit `v0.1.0-rc.2`. Then push `main` and the tag.
