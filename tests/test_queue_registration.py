@@ -75,7 +75,7 @@ async def test_prompt_agent_claims_and_runs_with_the_runner_bound_by_agent_proc(
 
     async def claim_next() -> PromptJob | None:
         assert proc.in_flight == 1
-        return await store.claim_next()
+        return await PromptJob.claim_next(store)
 
     async def run_attempt(claimed: PromptJob, run: Callable[[OutputSink], Awaitable[str]]) -> None:
         assert claimed.id == job.id and claimed.status_label == "PROCESSING"
@@ -92,7 +92,7 @@ async def test_prompt_agent_claims_and_runs_with_the_runner_bound_by_agent_proc(
         await wait(released)
         assert calls == []
         saved = await store.get(job.id)
-        assert saved is not None and saved.status_label == "PENDING"
+        assert saved is not None and saved.status == "PENDING"
 
         released.clear()
         proc.send(PromptAgent.AGENT_ID, CheckForWork())
@@ -157,7 +157,7 @@ async def test_queue_freezes_registration_before_awaiting_store_start() -> None:
             await startup
 
     saved = await store.get(job.id)
-    assert saved is not None and saved.status_label == "PENDING"
+    assert saved is not None and saved.status == "PENDING"
     assert not queue.is_agent_registered("late")
 
 
@@ -245,7 +245,7 @@ async def test_class_worker_routes_wakeups_to_each_queue_independently() -> None
             run.release()
         async with asyncio.timeout(3):
             for store, job, prompt in zip(stores, jobs, prompts, strict=True):
-                while (saved := await store.get(job.id)) is None or saved.status_label != "DONE":
+                while (saved := await store.get(job.id)) is None or saved.status != "DONE":
                     await asyncio.sleep(0)
                 assert saved.response == f"done: {prompt}"
 

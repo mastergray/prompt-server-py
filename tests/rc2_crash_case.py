@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from prompt_server.server.config import ServerSettings
 from prompt_server.storage.sqlite import SQLitePromptStore
-from prompt_server.storage.store import Job
+from prompt_server.storage.store import PromptStoreRecord
 from tests.support import TOKEN_ENV, ControlledRunner, make_server, wait
 
 AFTER_COMMIT_EXIT = 86
@@ -27,7 +27,7 @@ async def crash_after_commit(path: Path) -> None:
     app = make_server(runner, settings=settings).build()
     create_job = SQLitePromptStore.create
 
-    async def create(store: SQLitePromptStore, prompt: str, *, agent: str) -> Job:
+    async def create(store: SQLitePromptStore, prompt: str, *, agent: str) -> PromptStoreRecord:
         """Exit immediately after the target commit, bypassing all cleanup."""
         job = await create_job(store, prompt, agent=agent)
         if prompt == UNSIGNALED:

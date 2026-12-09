@@ -14,7 +14,7 @@ from agent_proc import AgentProc
 from prompt_server.server.config import ServerSettings
 from prompt_server.storage.sqlite import SQLitePromptStore
 from prompt_server.storage.mock_store import MockStore
-from prompt_server.storage.store import Job, JobFilters, JobStatus
+from prompt_server.storage.store import PromptStoreRecord, PromptStoreFilters
 from tests.rc2_crash_case import AFTER_COMMIT_EXIT, INTERRUPTED, OLDEST, UNSIGNALED
 from tests.support import (
     TOKEN_ENV, ControlledRunner, job_detail, local_client, make_server, submit, success, until_status, wait,
@@ -38,12 +38,12 @@ def crashed_database(tmp_path: Path) -> Path:
 async def test_startup_recovers_a_job_committed_without_a_wake(crashed_database: Path) -> None:
     """A restart finds unsignaled work in FIFO order without rerunning interrupted work."""
     async with SQLitePromptStore(crashed_database) as store:
-        jobs = (await store.list_jobs(filters=JobFilters(), limit=10)).items
+        jobs = (await store.list_jobs(filters=PromptStoreFilters(), limit=10)).items
         by_prompt = {job.prompt: job for job in jobs}
         interrupted, oldest, unsignaled = (by_prompt[prompt] for prompt in (INTERRUPTED, OLDEST, UNSIGNALED))
         assert len(jobs) == 3
-        assert interrupted.status is JobStatus.PROCESSING
-        assert oldest.status is unsignaled.status is JobStatus.PENDING
+        assert interrupted.status == "PROCESSING"
+        assert oldest.status == unsignaled.status == "PENDING"
         assert oldest.enqueue_sequence < unsignaled.enqueue_sequence
 
     runner = ControlledRunner()
@@ -86,7 +86,7 @@ async def test_shutdown_halts_agent_proc_before_releasing_an_occupied_slot(
     class ObservedStore(MockStore):
         """Record every successful claim so a spurious claim cannot go unnoticed."""
 
-        async def claim_next(self) -> Job | None:
+        async def claim_next(self) -> PromptStoreRecord | None:
             """Forward to the real atomic claim and record its result."""
             job = await super().claim_next()
             if job is not None:
@@ -123,10 +123,10 @@ async def test_shutdown_halts_agent_proc_before_releasing_an_occupied_slot(
 
     stopped, queued = await store.get(active), await store.get(pending)
     assert stopped is not None and queued is not None
-    assert stopped.status is (JobStatus.DONE if graceful else JobStatus.ERROR)
+    assert stopped.status == ("DONE" if graceful else "ERROR")
     if not graceful:
         assert stopped.error is not None and stopped.error.code == "PROMPT_INTERRUPTED"
     assert busy.cancelled is not graceful
     assert busy.stopped.is_set() and runner.active == 0
-    assert queued.status is JobStatus.PENDING and claimed == [active]
+    assert queued.status == "PENDING" and claimed == [active]
     assert runner.calls == ["active"]

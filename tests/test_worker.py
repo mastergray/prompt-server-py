@@ -245,9 +245,9 @@ async def test_shutdown_cancels_and_cleans_up_after_grace(grace_ms: int) -> None
     assert run.cancelled and run.stopped.is_set() and runner.active == 0
     failed = await backing.get(job["id"])
     queued = await backing.get(pending["id"])
-    assert failed is not None and failed.status_label == "ERROR" and failed.response == "preserved"
+    assert failed is not None and failed.status == "ERROR" and failed.response == "preserved"
     assert failed.error == JobError("PROMPT_INTERRUPTED", "The job was interrupted.")
-    assert queued is not None and queued.status_label == "PENDING"
+    assert queued is not None and queued.status == "PENDING"
     assert runner.calls == ["in-flight"]
 
 
@@ -270,8 +270,8 @@ async def test_graceful_shutdown_drains_running_job_without_starting_pending_wor
     done = await backing.get(active["id"])
     queued = await backing.get(pending["id"])
     assert not run.cancelled and run.stopped.is_set()
-    assert done is not None and done.status_label == "DONE" and done.response == "done"
-    assert queued is not None and queued.status_label == "PENDING"
+    assert done is not None and done.status == "DONE" and done.response == "done"
+    assert queued is not None and queued.status == "PENDING"
     assert runner.calls == ["finish during shutdown"]
 
 
@@ -290,13 +290,13 @@ async def test_zero_shutdown_grace_still_waits_for_runner_cleanup_and_a_terminal
             await wait(run.after_cancel)
             assert not shutting_down.done() and not run.stopped.is_set()
             current = await backing.get(job["id"])
-            assert current is not None and current.status_label == "PROCESSING"
+            assert current is not None and current.status == "PROCESSING"
         finally:
             release_cleanup.set()
             await asyncio.wait_for(shutting_down, timeout=3)
     finished = await backing.get(job["id"])
     assert run.stopped.is_set()
-    assert finished is not None and finished.status_label == "ERROR"
+    assert finished is not None and finished.status == "ERROR"
     assert finished.error is not None and finished.error.code == "PROMPT_INTERRUPTED"
 
 

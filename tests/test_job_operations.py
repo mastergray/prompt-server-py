@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from dataclasses import is_dataclass
 from importlib.util import find_spec
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
@@ -22,6 +23,10 @@ from prompt_server.storage.store import JobFilters, JobOperationError, PromptSto
 from tests.support import AUTH, ControlledRunner, make_server, success, until_status, wait
 
 
+if TYPE_CHECKING:
+    from prompt_server.storage.store import PromptStoreRecord
+
+
 def test_prompt_job_owns_integer_status_codes() -> None:
     """Keep one code per label and map errors to the negative code."""
     assert PromptJob.STATUS["ERROR"] == -1
@@ -35,6 +40,50 @@ def test_prompt_job_owns_integer_status_codes() -> None:
 def test_prompt_job_is_a_regular_class() -> None:
     """Only the constructor declares the job's instance fields."""
     assert not is_dataclass(PromptJob)
+
+
+@pytest.mark.asyncio
+async def test_backends_return_records_and_prompt_job_maps_them(store: PromptStore) -> None:
+    """Keep label-based persistence separate from the jobs the queue receives."""
+    from prompt_server.storage.store import PromptStoreFilters, PromptStorePage, PromptStoreRecord
+
+    first = await store.create("original", agent="prompt")
+    second = await store.create("second", agent="custom")
+    assert type(first) is PromptStoreRecord and first.status == "PENDING"
+    assert type(second) is PromptStoreRecord
+    claimed = await store.claim_next()
+    assert type(claimed) is PromptStoreRecord and claimed.id == first.id
+    assert claimed.status == "PROCESSING"
+    error = JobError.runner_failed()
+    assert await store.append_response(first.id, claimed.enqueue_sequence, "preview")
+    assert await store.finish(first.id, claimed.enqueue_sequence, error=error)
+
+    failed = await store.get(first.id)
+    assert type(failed) is PromptStoreRecord and failed.status == "ERROR"
+    assert isinstance(PromptJob.__dict__["from_record"], staticmethod)
+    job = PromptJob.from_record(failed)
+    assert type(job) is PromptJob and job.status == -1
+    assert (job.id, job.prompt, job.agent, job.response, job.error) == (first.id, "original", "prompt", "preview", error)
+    assert (job.created_at, job.started_at, job.finished_at, job.enqueue_sequence) == (
+        failed.created_at, failed.started_at, failed.finished_at, failed.enqueue_sequence,
+    )
+
+    record_page = await store.list_jobs(
+        filters=PromptStoreFilters(statuses=frozenset({"PENDING", "ERROR"})), limit=1,
+    )
+    job_page = await PromptJob.list_jobs(
+        store, filters=JobFilters(statuses=frozenset({PromptJob.STATUS["PENDING"], -1})), limit=1,
+    )
+    assert type(record_page) is PromptStorePage and type(record_page.items[0]) is PromptStoreRecord
+    assert record_page.next_before_id == job_page.next_before_id == second.id
+    assert job_page.items == (PromptJob.from_record(record_page.items[0]),)
+    failed_page = await PromptJob.list_jobs(store, filters=JobFilters(statuses=frozenset({-1})), limit=10)
+    assert failed_page.items == (job,)
+
+    retried = await store.retry_failed(first.id)
+    assert type(retried) is PromptStoreRecord and retried.status == "PENDING"
+    cancelled = await store.cancel_pending(second.id)
+    assert type(cancelled) is PromptStoreRecord and cancelled.status == "CANCELLED"
 
 
 @pytest_asyncio.fixture(params=[MockStore, SQLitePromptStore], ids=["memory", "sqlite"])
@@ -163,6 +212,7 @@ async def test_custom_routes_keep_all_job_dependency_operations() -> None:
         else:
             assert action == "retry"
             job = await jobs.retry(job_id)
+        assert type(job) is PromptJob
         return {"id": job.id, "status": job.status_label}
 
     app = make_server(runner, store_factory=lambda: store).POST("/extension/{action}", extension).build()
@@ -193,24 +243,24 @@ async def test_http_cancellation_between_committed_write_and_wake(operation: str
     retry_id: int | None = None
 
     class GatedStore(MockStore):
-        async def create(self, prompt: str, *, agent: str) -> PromptJob:
+        async def create(self, prompt: str, *, agent: str) -> PromptStoreRecord:
             job = await super().create(prompt, agent=agent)
             if operation == "submit":
                 await hold_after_commit(job)
             return job
 
-        async def retry_failed(self, job_id: int) -> PromptJob:
+        async def retry_failed(self, job_id: int) -> PromptStoreRecord:
             job = await super().retry_failed(job_id)
             await hold_after_commit(job)
             return job
 
-        async def claim_next(self) -> PromptJob | None:
+        async def claim_next(self) -> PromptStoreRecord | None:
             job = await super().claim_next()
             if job is None:
                 idle.set()
             return job
 
-    async def hold_after_commit(job: PromptJob) -> None:
+    async def hold_after_commit(job: PromptStoreRecord) -> None:
         nonlocal job_id
         job_id = job.id
         committed.set()
@@ -236,7 +286,7 @@ async def test_http_cancellation_between_committed_write_and_wake(operation: str
             await wait(committed)
             assert job_id is not None and runner.calls == []
             saved = await store.get(job_id)
-            assert saved is not None and saved.status == PromptJob.STATUS["PENDING"]
+            assert saved is not None and saved.status == "PENDING"
         finally:
             request.cancel()
             release.set()

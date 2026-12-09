@@ -23,7 +23,6 @@ from fastapi import FastAPI
 from prompt_server.server.config import RunnerSettings, ServerSettings
 from prompt_server import PromptOutputEvent, create_server
 from prompt_server.storage.mock_store import MockStore
-from prompt_server.storage.store import JobStatus
 from prompt_server.queue.prompt_output import print_output
 from tests.support import AUTH, TOKEN_ENV, job_detail, local_client, submit
 
@@ -128,7 +127,7 @@ async def test_live_runner_is_reaped_after_shutdown(tmp_path: Path, provider: st
 
     assert_reaped(pid)
     saved = await store.get(accepted["id"])
-    assert saved is not None and saved.status is JobStatus.ERROR
+    assert saved is not None and saved.status == "ERROR"
     assert saved.error is not None and saved.error.code == "PROMPT_INTERRUPTED"
 
 

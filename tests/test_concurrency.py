@@ -11,7 +11,7 @@ import pytest
 from prompt_server.server.config import ConfigurationError, ServerSettings, load_settings
 from prompt_server import PromptOutputEvent
 from prompt_server.storage.mock_store import MockStore
-from prompt_server.storage.store import JobError, JobStatus, StoreUnavailable
+from prompt_server.storage.store import JobError, StoreUnavailable
 from tests.support import (
     TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit,
     success, until_status, wait,
@@ -252,9 +252,9 @@ async def test_concurrent_shutdown_drains_one_attempt_and_interrupts_the_other()
         await asyncio.wait_for(shutdown, timeout=3)
 
     completed, stopped, unclaimed = await store.get(first), await store.get(second), await store.get(pending)
-    assert completed is not None and completed.status is JobStatus.DONE and completed.response == "finished"
+    assert completed is not None and completed.status == "DONE" and completed.response == "finished"
     assert not drain.cancelled and interrupt.cancelled and runner.active == 0
-    assert stopped is not None and stopped.status is JobStatus.ERROR and stopped.response == "preserve this"
+    assert stopped is not None and stopped.status == "ERROR" and stopped.response == "preserve this"
     assert stopped.error is not None and stopped.error.code == "PROMPT_INTERRUPTED"
-    assert unclaimed is not None and unclaimed.status is JobStatus.PENDING
+    assert unclaimed is not None and unclaimed.status == "PENDING"
     assert runner.calls == ["finish on shutdown", "interrupt on shutdown"]
