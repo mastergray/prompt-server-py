@@ -34,7 +34,7 @@ def test_queue_constructor_has_one_options_argument_and_no_observer_dependencies
     assert is_dataclass(PromptQueueOptions)
     settings = PromptQueueOptions()
     assert (settings.runner_output_capacity, settings.max_concurrent_jobs) == (64, 1)
-    assert set(signature(PromptQueue).parameters) == {"store", "runner", "agents", "options"}
+    assert set(signature(PromptQueue).parameters) == {"store", "runner", "options"}
     assert not hasattr(prompt_queue, "_Outcome")
     assert not hasattr(prompt_queue, "_DispatchOnlyRunner")
 
@@ -76,9 +76,9 @@ async def test_queue_runs_without_console_or_sse_and_enforces_both_options() -> 
     started: set[str] = set()
     concurrently_running = asyncio.Event()
     queue = PromptQueue(
-        store, BurstRunner(), {"prompt": prompt_agent},
+        store, BurstRunner(),
         options=PromptQueueOptions(max_concurrent_jobs=2, runner_output_capacity=1),
-    )
+    ).agent("prompt", prompt_agent)
     overflow = await store.create("overflow", agent="prompt")
     normal = await store.create("normal", agent="prompt")
     await queue.start()
