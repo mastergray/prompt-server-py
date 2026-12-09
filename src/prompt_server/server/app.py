@@ -1,16 +1,18 @@
 """Compose routes and agents, then own their resources through ASGI lifespan."""
 
+# Defer registration and lifespan annotations until they are needed.
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
-from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
-from inspect import iscoroutinefunction
-from typing import Self
+from collections.abc import AsyncIterator, Callable  # Type the lifespan, factories, and route callbacks.
+from contextlib import asynccontextmanager  # Tie startup and shutdown to the FastAPI lifespan.
+from dataclasses import dataclass  # Store a deferred route registration.
+from inspect import iscoroutinefunction  # Reject synchronous agent registrations.
+from typing import Self  # Preserve the fluent builder type.
 
-import uvicorn
-from fastapi import FastAPI
+import uvicorn  # Run the ASGI server when launched directly.
+from fastapi import FastAPI  # Build the HTTP application without opening a listener.
 
+# Attach request policy, standard routes, and their error handlers.
 from ..api.routes import (
     RequestPolicy,
     cancel_prompt,
@@ -20,34 +22,30 @@ from ..api.routes import (
     retry_prompt,
     submit_prompt,
 )
-from ..api.sse import JobEvents, stream_prompt_events
-from ..jobs.service import Jobs
-from ..queue.agents import Agent
-from ..queue.agents.prompt_agent import prompt_agent
-from ..queue.prompt_output import ConsoleSink, print_output
-from ..queue.prompt_queue import PromptQueue
-from ..queue.runner.mock_runner import MockRunner
-from ..queue.runner.prompt_runner import PromptRunner, Runner, RunnerFactory
-from ..storage.sqlite import SQLitePromptStore
-from ..storage.store import MemoryPromptStore, PromptStore
+from ..api.sse import JobEvents, stream_prompt_events  # Publish committed updates over SSE.
+from ..jobs.service import Jobs  # Wire HTTP job operations to storage and the queue.
+from ..queue.agents import Agent  # Type the registered handler.
+from ..queue.agents.prompt_agent import prompt_agent  # Register the built-in prompt behavior.
+from ..queue.prompt_output import ConsoleSink, print_output  # Type and supply the console callback.
+from ..queue.prompt_queue import PromptQueue  # Own dispatch and the store lifecycle.
+from ..queue.runner.mock_runner import MockRunner  # Supply the credential-free runner profile.
+from ..queue.runner.prompt_runner import PromptRunner, Runner, RunnerFactory  # Build or inject a live runner.
+from ..storage.mock_store import MockStore  # Supply the default in-memory store.
+from ..storage.sqlite import SQLitePromptStore  # Supply durable SQLite storage.
+from ..storage.store import PromptStore  # Type the store shared by jobs and the queue.
+# Validate server settings and keep the bearer token out of child processes.
 from .config import ConfigurationError, ServerSettings, child_environment, read_token, validate_settings
 
 StoreFactory = Callable[[], PromptStore]
 RouteHandler = Callable[..., object]
 
 
-@dataclass(frozen=True, slots=True)
-class _Route:
-    """A deferred FastAPI route registration and its options."""
-
-    method: str
-    path: str
-    handler: RouteHandler
-    options: dict[str, object]
-
-
 class PromptServer:
     """Compose a Prompt Server application without starting it during registration."""
+
+    ###############
+    # Constructor #
+    ###############
 
     def __init__(
         self,
@@ -72,9 +70,11 @@ class PromptServer:
         self._agents: dict[str, Agent] = {}
         self._routes: dict[tuple[str, str], _Route] = {}
 
-    ################################
-    # Agent and route registration #
-    ################################
+    ###########################
+    # Public Instance Methods #
+    ###########################
+
+    # Agent and route registration
 
     def agent(self, name: str, handler: Agent) -> Self:
         """Bind an async job handler by name without invoking it."""
@@ -115,9 +115,7 @@ class PromptServer:
         """Register an OPTIONS handler and return the server for chaining."""
         return self._route("OPTIONS", path, handler, options)
 
-    #########################
-    # Application lifecycle #
-    #########################
+    # Application lifecycle
 
     def build(self) -> FastAPI:
         """Create a FastAPI app without opening a listening socket."""
@@ -128,25 +126,24 @@ class PromptServer:
 
         @asynccontextmanager
         async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+            """Make shared job services available only while the queue is running."""
             token = read_token(settings)
             runner = self._build_runner(settings)
-            async with AsyncExitStack() as resources:
-                store = await self._open_store(resources)
-                events = JobEvents(store)
-                queue = PromptQueue(
-                    store, runner, agents, self._console_sink, self._output_buffer_capacity, events,
-                    max_concurrent_jobs=settings.max_concurrent_jobs,
-                )
-                jobs = Jobs(
-                    store, queue.is_agent_registered, queue.dispatch_check_for_jobs, settings.max_prompt_bytes, events,
-                )
-                # Durable recovery has already run. Don't publish the job
-                # service or claim work until saved jobs can be routed.
-                await jobs.validate_pending_agents()
+            store = self._build_store()
+            events = JobEvents(store)
+            queue = PromptQueue(
+                store, runner, agents, self._console_sink, self._output_buffer_capacity, events,
+                max_concurrent_jobs=settings.max_concurrent_jobs,
+            )
+            jobs = Jobs(
+                store, queue.is_agent_registered, queue.dispatch_check_for_jobs, settings.max_prompt_bytes, events,
+            )
+            try:
+                await queue.start()
+                # Do not publish HTTP dependencies until the queue can use the store.
                 app.state.job_events = events
                 app.state.jobs = jobs
                 app.state.bearer_token = token
-                await queue.start()
                 try:
                     yield
                 finally:
@@ -157,9 +154,10 @@ class PromptServer:
                         # writes from jobs finishing during shutdown.
                         await queue.stop(settings.shutdown_grace_ms)
                     finally:
-                        events.close()
                         del app.state.job_events
                         del app.state.jobs
+            finally:
+                events.close()
 
         app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
         app.add_middleware(RequestPolicy, max_body_bytes=settings.max_body_bytes)
@@ -177,9 +175,9 @@ class PromptServer:
             timeout_graceful_shutdown=1,
         )
 
-    ##################
-    # Internal setup #
-    ##################
+    ############################
+    # Private Instance Methods #
+    ############################
 
     def _build_runner(self, settings: ServerSettings) -> Runner:
         """Create the injected runner or the requested live or mock profile."""
@@ -189,17 +187,15 @@ class PromptServer:
             return MockRunner()
         return PromptRunner(settings.runner, child_environment(settings))
 
-    async def _open_store(self, resources: AsyncExitStack) -> PromptStore:
-        """Open the selected store and recover abandoned durable attempts."""
+    def _build_store(self) -> PromptStore:
+        """Select an unopened store for the queue to start."""
         if self._store_factory is not None:
             return self._store_factory()
         if self._settings.store_backend == "memory":
-            return MemoryPromptStore()
+            return MockStore()
         path = self._settings.store_path
         assert path is not None  # Checked before opening the app lifespan.
-        store = await resources.enter_async_context(SQLitePromptStore(path))
-        await store.recover_interrupted()
-        return store
+        return SQLitePromptStore(path)
 
     def _route(self, method: str, path: str, handler: RouteHandler, options: dict[str, object]) -> Self:
         """Record a route while rejecting duplicate method and path pairs."""
@@ -208,6 +204,16 @@ class PromptServer:
             raise ConfigurationError(f"The {method} route {path!r} is already registered.")
         self._routes[key] = _Route(method, path, handler, options)
         return self
+
+
+@dataclass(frozen=True, slots=True)
+class _Route:
+    """A deferred FastAPI route registration and its options."""
+
+    method: str
+    path: str
+    handler: RouteHandler
+    options: dict[str, object]
 
 
 def create_server(

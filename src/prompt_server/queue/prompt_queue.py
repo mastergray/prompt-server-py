@@ -20,9 +20,10 @@ from agent_proc import LLMRunner, LLMRunnerConfig, LLMRunnerResult, LLMRunnerRun
 
 # Coordinate store commits and turn status, output, and outcomes into job events.
 from ..api.sse import Event, JobEvents, outcome_event, status_event
+from ..server.config import ConfigurationError  # Reject unresolved pending handlers at startup.
 
 # Read and update claimed jobs, build saved failure records, and handle unavailable storage.
-from ..storage.store import Job, JobError, PromptStore, StoreUnavailable
+from ..storage.store import Job, JobError, JobFilters, JobStatus, PromptStore, StoreUnavailable
 from .agents import Agent  # Type the named handler invoked for a stored job.
 
 # Buffer streamed chunks, read them in order, and forward diagnostics to the console.
@@ -57,6 +58,7 @@ class PromptQueue:
         self._console = console
         self._capacity = capacity
         self._events = events
+        self._store_started = False
         self._terminal_blockers: set[tuple[int, int]] = set()
         self._claim_failed = False
         self._stop = asyncio.Event()
@@ -76,22 +78,22 @@ class PromptQueue:
     ###########################
 
     async def start(self) -> None:
-        """Activate the worker with a check for recovered jobs."""
-        await self._queue.start(self._JOB_CHECK_WORKER, CheckForJobs())
+        """Open the shared store and validate pending work before dispatch."""
+        await self._store.start()
+        self._store_started = True
+        try:
+            await self._validate_pending_agents()
+            await self._queue.start(self._JOB_CHECK_WORKER, CheckForJobs())
+        except BaseException:
+            await self.stop(grace_ms=0)
+            raise
 
     async def stop(self, grace_ms: int) -> None:
-        """Halt dispatch, then drain or interrupt the already active attempts."""
-        self._stop.set()
-        await self._queue.halt(None)
-        if grace_ms:
-            try:
-                await asyncio.wait_for(self._settled.wait(), timeout=grace_ms / 1_000)
-            except TimeoutError:
-                pass
-            else:
-                return
-        self._interrupt.set()
-        await self._settled.wait()
+        """Halt dispatch, settle active attempts, and release the store."""
+        await self._settle_attempts(grace_ms)
+        if self._store_started:
+            await self._store.close()
+            self._store_started = False
 
     def is_agent_registered(self, name: str) -> bool:
         """Check the same handler registry used to dispatch claimed jobs."""
@@ -110,7 +112,38 @@ class PromptQueue:
     # Private Instance Methods #
     ############################
 
+    async def _validate_pending_agents(self) -> None:
+        """Reject startup with unrouteable work, independent of the storage backend."""
+        # Historical jobs remain readable without their agent. Only pending
+        # work must resolve against the startup registry before dispatch.
+        filters = JobFilters(statuses=frozenset({JobStatus.PENDING}))
+        missing: set[str] = set()
+        before_id = None
+        while True:
+            page = await self._store.list_jobs(filters=filters, limit=200, before_id=before_id)
+            missing.update(job.agent for job in page.items if not self.is_agent_registered(job.agent))
+            before_id = page.next_before_id
+            if before_id is None:
+                break
+        if missing:
+            names = ", ".join(repr(name) for name in sorted(missing))
+            raise ConfigurationError(f"Pending jobs reference unregistered agents: {names}.")
+
     # Worker lifecycle and job claims
+
+    async def _settle_attempts(self, grace_ms: int) -> None:
+        """Drain or interrupt attempts while the store is still open."""
+        self._stop.set()
+        await self._queue.halt(None)
+        if grace_ms:
+            try:
+                await asyncio.wait_for(self._settled.wait(), timeout=grace_ms / 1_000)
+            except TimeoutError:
+                pass
+            else:
+                return
+        self._interrupt.set()
+        await self._settled.wait()
 
     async def _on_halt(self, cause: object) -> None:
         """Contain unexpected actor errors while normal shutdown keeps its grace period."""

@@ -31,8 +31,12 @@ separate cleanup of unrelated modules.
 
 ## 4.1. Queue-owned store lifecycle
 
-Decide the sequential reuse contract before writing the tests for this
-milestone. Refactor these classes:
+**Status** — Complete. Lifecycle acceptance tests landed in `4ba69d8`.
+The store contract, server regression suite, and Docker restart checks
+passed. An explicitly reused store keeps its history across sequential
+lifespans.
+
+Refactor these classes:
 
 - `PromptStore` defines one async lifecycle for all stores.
 - `PromptQueue` starts and closes the store and validates saved pending

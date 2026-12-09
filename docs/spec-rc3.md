@@ -44,6 +44,10 @@ lifecycle contract for memory, SQLite, and custom stores. The store
 implements its backend-specific setup and recovery. `PromptQueue` does
 not branch on the backend type.
 
+An explicitly supplied store can be used across sequential server
+lifespans, with only one queue owning it at a time. Reopening the same
+`MockStore` retains its history in process. A new instance is empty.
+
 1. **Startup.** The server validates its settings and token. The queue
    starts the store, checks that pending jobs have registered handlers,
    and starts dispatch. A durable store recovers abandoned attempts as
@@ -71,11 +75,6 @@ to output buffering are out of scope.
 - **Python runner default.** Require `runner=` in direct Python
   composition, or provide a default there as well? Requiring an
   instance leaves provider selection to the application or launcher.
-- **Store reuse.** Should one supplied store support sequential app
-  lifespans, or should each lifespan use a new instance? This also
-  decides whether the same `MockStore` retains jobs across a stop and
-  start within one process. Concurrent ownership by separate queues is
-  out of scope.
 - **Migration.** Remove `runner_factory` and `store_factory` in this
   candidate, or retain them for one transition? In either case, document
   how to migrate Python callers and how the built-in-route helper fits.

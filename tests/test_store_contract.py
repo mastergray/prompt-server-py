@@ -11,8 +11,9 @@ import pytest
 import pytest_asyncio
 
 from prompt_server.storage.sqlite import SQLitePromptStore
+from prompt_server.storage.mock_store import MockStore
 from prompt_server.storage.store import (
-    Job, JobError, JobFilters, JobOperationError, JobStatus, MemoryPromptStore, PromptStore,
+    Job, JobError, JobFilters, JobOperationError, JobStatus, PromptStore,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -22,7 +23,7 @@ FAILURE = JobError("RUNNER_FAILED", "The runner failed.")
 @pytest_asyncio.fixture(params=["memory", "sqlite"])
 async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[PromptStore]:
     if request.param == "memory":
-        yield MemoryPromptStore()
+        yield MockStore()
     else:
         async with SQLitePromptStore(tmp_path / "contract.db") as store:
             yield store

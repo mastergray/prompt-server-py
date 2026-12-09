@@ -1,17 +1,23 @@
 """Job service shared by the built-in routes and extensions."""
 
+# Keep type annotations separate from runtime job validation.
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Awaitable, Callable
+import asyncio  # Recognize cancellations during accepted writes.
+from collections.abc import Awaitable, Callable  # Type write operations and injected callbacks.
 
+# Publish committed cancellation and retry transitions.
 from ..api.sse import JobEvents, status_event
-from ..server.config import ConfigurationError
+# Share job types, job transition errors, and the store with the queue.
 from ..storage.store import Job, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
 
 
 class Jobs:
     """Validate routing and input before invoking atomic store operations."""
+
+    ###############
+    # Constructor #
+    ###############
 
     def __init__(
         self, store: PromptStore, is_agent_registered: Callable[[str], bool], dispatch_check_for_jobs: Callable[[], None],
@@ -25,34 +31,13 @@ class Jobs:
         self._events = events
         self._accepting = True
 
-    ########################
-    # Startup and shutdown #
-    ########################
+    ###########################
+    # Public Instance Methods #
+    ###########################
 
     def stop_accepting(self) -> None:
         """Reject mutations once the application begins shutting down."""
         self._accepting = False
-
-    async def validate_pending_agents(self) -> None:
-        """Reject startup with unrouteable work, independent of the storage backend."""
-        # Historical jobs remain readable without their agent. Only pending
-        # work must resolve against the startup registry before dispatch.
-        filters = JobFilters(statuses=frozenset({JobStatus.PENDING}))
-        missing: set[str] = set()
-        before_id = None
-        while True:
-            page = await self._store.list_jobs(filters=filters, limit=200, before_id=before_id)
-            missing.update(job.agent for job in page.items if not self._is_agent_registered(job.agent))
-            before_id = page.next_before_id
-            if before_id is None:
-                break
-        if missing:
-            names = ", ".join(repr(name) for name in sorted(missing))
-            raise ConfigurationError(f"Pending jobs reference unregistered agents: {names}.")
-
-    #########################
-    # Public job operations #
-    #########################
 
     async def submit(self, *, agent: str, prompt: str) -> Job:
         """Persist a pending job and signal work without running the agent inline."""
@@ -97,6 +82,10 @@ class Jobs:
             self._events.commit(lambda: self._store.retry_failed(job_id), status_event),
         )
 
+    ############################
+    # Private Instance Methods #
+    ############################
+
     async def _persist_and_dispatch_check(self, write: Awaitable[Job]) -> Job:
         """Dispatch a check after the write settles, even if the HTTP waiter is gone."""
         try:
@@ -108,10 +97,6 @@ class Jobs:
             raise
         self._dispatch_check_for_jobs()
         return saved
-
-    ##################
-    # Service guards #
-    ##################
 
     def _require_agent(self, name: str) -> None:
         """Reject a submission or retry whose assigned agent is unavailable."""

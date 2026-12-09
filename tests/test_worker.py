@@ -10,7 +10,8 @@ from httpx import AsyncClient
 
 from prompt_server.server.config import ServerSettings
 from prompt_server import PromptOutputEvent
-from prompt_server.storage.store import JobError, MemoryPromptStore, StoreUnavailable
+from prompt_server.storage.mock_store import MockStore
+from prompt_server.storage.store import JobError, StoreUnavailable
 from tests.support import (
     TOKEN_ENV, ControlledRunner, job_detail, local_client, make_server, submit, success,
     until_status, wait,
@@ -69,7 +70,7 @@ async def test_fifo_slot_is_held_until_output_and_final_write_settle() -> None:
     in_console, allow_console = asyncio.Event(), asyncio.Event()
     in_finish, allow_finish = asyncio.Event(), asyncio.Event()
 
-    class GatedTerminalStore(MemoryPromptStore):
+    class GatedTerminalStore(MockStore):
         """Hold the first terminal write to check that its slot remains occupied."""
 
         async def finish(
@@ -122,7 +123,7 @@ async def test_output_write_failure_stops_runner_and_does_not_print_failed_chunk
     printed: list[str] = []
     first_print = asyncio.Event()
 
-    class OutputFailure(MemoryPromptStore):
+    class OutputFailure(MockStore):
         """Simulate a storage failure on one specific stdout chunk."""
 
         async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
@@ -158,7 +159,7 @@ async def test_terminal_write_failure_pauses_dispatch_then_saves_without_rerun()
     first_write_failed, writable = asyncio.Event(), asyncio.Event()
     attempted_ids: list[int] = []
 
-    class FlakyTerminalStore(MemoryPromptStore):
+    class FlakyTerminalStore(MockStore):
         """Simulate terminal writes failing until the backing store recovers."""
 
         async def finish(
@@ -221,7 +222,7 @@ async def test_shutdown_cancels_and_cleans_up_after_grace(grace_ms: int) -> None
     runner = ControlledRunner()
     run = runner.script("in-flight")
     output_saved = asyncio.Event()
-    backing = MemoryPromptStore()
+    backing = MockStore()
     settings = ServerSettings(bearer_token_env=TOKEN_ENV, shutdown_grace_ms=grace_ms)
 
     async def console(job_id: int, event: PromptOutputEvent) -> None:
@@ -247,7 +248,7 @@ async def test_shutdown_cancels_and_cleans_up_after_grace(grace_ms: int) -> None
 async def test_graceful_shutdown_drains_running_job_without_starting_pending_work() -> None:
     runner = ControlledRunner()
     run = runner.script("finish during shutdown", result="done")
-    backing = MemoryPromptStore()
+    backing = MockStore()
     settings = ServerSettings(bearer_token_env=TOKEN_ENV, shutdown_grace_ms=1_000)
     async with AsyncExitStack() as stack:
         client = await stack.enter_async_context(
@@ -273,7 +274,7 @@ async def test_zero_shutdown_grace_still_waits_for_runner_cleanup_and_a_terminal
     run = runner.script("cleanup")
     release_cleanup = asyncio.Event()
     run.finish_cleanup = release_cleanup
-    backing = MemoryPromptStore()
+    backing = MockStore()
     async with AsyncExitStack() as stack:
         client = await stack.enter_async_context(local_client(make_server(runner, store_factory=lambda: backing)))
         job = await submit(client, "cleanup")

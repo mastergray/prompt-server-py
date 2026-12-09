@@ -13,7 +13,8 @@ from agent_proc import AgentProc
 
 from prompt_server.server.config import ServerSettings
 from prompt_server.storage.sqlite import SQLitePromptStore
-from prompt_server.storage.store import Job, JobFilters, JobStatus, MemoryPromptStore
+from prompt_server.storage.mock_store import MockStore
+from prompt_server.storage.store import Job, JobFilters, JobStatus
 from tests.rc2_crash_case import AFTER_COMMIT_EXIT, INTERRUPTED, OLDEST, UNSIGNALED
 from tests.support import (
     TOKEN_ENV, ControlledRunner, job_detail, local_client, make_server, submit, success, until_status, wait,
@@ -82,7 +83,7 @@ async def test_shutdown_halts_agent_proc_before_releasing_an_occupied_slot(
         assert not queue.is_active
         halted.set()
 
-    class ObservedStore(MemoryPromptStore):
+    class ObservedStore(MockStore):
         """Record every successful claim so a spurious claim cannot go unnoticed."""
 
         async def claim_next(self) -> Job | None:

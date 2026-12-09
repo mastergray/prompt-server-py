@@ -17,7 +17,8 @@ from starlette.types import Message
 from prompt_server.api import sse
 from prompt_server.server.config import ServerSettings
 from prompt_server.server import PromptServer
-from prompt_server.storage.store import Job, MemoryPromptStore, StoreUnavailable
+from prompt_server.storage.mock_store import MockStore
+from prompt_server.storage.store import Job, StoreUnavailable
 from tests.support import (
     AUTH, TOKEN_ENV, ControlledRunner, failure, job_detail, make_server, submit, success, until_status, wait,
 )
@@ -195,7 +196,7 @@ async def test_reconnect_recovers_current_preview_without_replaying_old_chunks()
 async def test_subscribing_during_a_commit_has_no_snapshot_duplicate() -> None:
     committed, return_write = asyncio.Event(), asyncio.Event()
 
-    class PauseAfterWrite(MemoryPromptStore):
+    class PauseAfterWrite(MockStore):
         """Hold a committed append before returning so a subscriber can race it."""
 
         async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
@@ -232,7 +233,7 @@ async def test_commit_during_snapshot_read_is_delivered_after_the_snapshot() -> 
     read_begun, finish_read = asyncio.Event(), asyncio.Event()
     gate_reads = False
 
-    class PauseSnapshot(MemoryPromptStore):
+    class PauseSnapshot(MockStore):
         """Hold a snapshot after reading it so an output write can race subscription."""
 
         async def get(self, job_id: int) -> Job | None:
@@ -265,7 +266,7 @@ async def test_commit_during_snapshot_read_is_delivered_after_the_snapshot() -> 
 
 
 async def test_unsaved_chunk_is_not_published() -> None:
-    class BrokenWrite(MemoryPromptStore):
+    class BrokenWrite(MockStore):
         """Fail stdout persistence to test that unsaved data stays out of SSE."""
 
         async def append_response(self, job_id: int, attempt: int, chunk: str) -> bool:
@@ -322,7 +323,7 @@ async def test_a_blocked_client_does_not_stall_jobs_or_other_clients(monkeypatch
 async def test_shutdown_closes_a_pending_job_stream_without_claiming_the_job() -> None:
     runner = ControlledRunner()
     active = runner.script("hold open")
-    store = MemoryPromptStore()
+    store = MockStore()
     async with AsyncExitStack() as stack:
         app, client = await stack.enter_async_context(local_server(make_server(runner, store_factory=lambda: store)))
         await submit(client, "hold open")

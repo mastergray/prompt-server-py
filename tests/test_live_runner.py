@@ -22,7 +22,8 @@ from fastapi import FastAPI
 
 from prompt_server.server.config import RunnerSettings, ServerSettings
 from prompt_server import PromptOutputEvent, create_server
-from prompt_server.storage.store import JobStatus, MemoryPromptStore
+from prompt_server.storage.mock_store import MockStore
+from prompt_server.storage.store import JobStatus
 from prompt_server.queue.prompt_output import print_output
 from tests.support import AUTH, TOKEN_ENV, job_detail, local_client, submit
 
@@ -119,7 +120,7 @@ async def test_live_stdout_final_result_and_cleanup(
 
 async def test_live_runner_is_reaped_after_shutdown(tmp_path: Path, provider: str) -> None:
     settings, pid_file, executable = tracked_cli(tmp_path, provider)
-    store = MemoryPromptStore()
+    store = MockStore()
     async with local_client(create_server(settings, store_factory=lambda: store)) as client:
         accepted = await submit(client, "Without using tools, write a plain-text list of 40 fictional fruit names.")
         pid = await wait_for_cli(client, accepted["id"], pid_file, executable)

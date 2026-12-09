@@ -11,7 +11,7 @@ import pytest
 from prompt_server.server import cli
 from prompt_server.server.config import ConfigurationError, RunnerSettings, ServerSettings, load_settings
 from prompt_server.server import create_server
-from prompt_server.storage.store import MemoryPromptStore
+from prompt_server.storage.mock_store import MockStore
 from tests.support import AUTH, TOKEN, TOKEN_ENV, ControlledRunner, local_client, success
 
 
@@ -106,7 +106,7 @@ async def test_missing_or_blank_token_fails_before_initializing_store(
     else:
         monkeypatch.setenv(TOKEN_ENV, value)
 
-    def unused_store() -> MemoryPromptStore:
+    def unused_store() -> MockStore:
         pytest.fail("startup initialized the store before validating the token")
 
     with pytest.raises(ConfigurationError):

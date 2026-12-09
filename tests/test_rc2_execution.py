@@ -10,7 +10,8 @@ from agent_proc import AgentContext, AgentFunction, AgentProc
 from hive_queue import HIVE_QUEUE_CALLER
 
 from prompt_server.queue.prompt_queue_messages import CheckForJobs
-from prompt_server.storage.store import Job, MemoryPromptStore
+from prompt_server.storage.mock_store import MockStore
+from prompt_server.storage.store import Job
 from tests.support import ControlledRunner, job_detail, local_client, make_server, submit, success, until_status, wait
 
 pytestmark = pytest.mark.asyncio
@@ -60,7 +61,7 @@ async def test_submit_after_empty_result_is_not_lost_while_slot_is_released() ->
     """Force a committed submit between the empty store snapshot and actor idling."""
     empty_snapshot, return_empty = asyncio.Event(), asyncio.Event()
 
-    class GatedEmptyStore(MemoryPromptStore):
+    class GatedEmptyStore(MockStore):
         """Pause the first empty result after the store lock is free."""
 
         async def claim_next(self) -> Job | None:
@@ -117,7 +118,7 @@ async def test_idle_execution_uses_one_agent_proc_actor_and_tolerates_duplicate_
 
         return register(proc, agent_id, runner_id, observed)
 
-    class ObservedStore(MemoryPromptStore):
+    class ObservedStore(MockStore):
         """Record successful store claims and which actor made them."""
 
         async def claim_next(self) -> Job | None:

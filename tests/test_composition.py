@@ -15,7 +15,8 @@ from prompt_server.server.config import ConfigurationError, RunnerSettings, Serv
 from prompt_server import (
     JobResponse, JobsDependency, OutputSink, PromptRequest, PromptServer, create_server,
 )
-from prompt_server.storage.store import JobError, MemoryPromptStore
+from prompt_server.storage.mock_store import MockStore
+from prompt_server.storage.store import JobError
 from tests.support import (
     TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit, success,
 )
@@ -134,7 +135,7 @@ async def test_unknown_agent_is_rejected_before_any_job_is_created() -> None:
 
 @pytest.mark.asyncio
 async def test_retry_cannot_reassign_job_if_original_agent_is_unregistered() -> None:
-    store = MemoryPromptStore()
+    store = MockStore()
     removed = await store.create("legacy work", agent="removed")
     attempt = await store.claim_next()
     assert attempt is not None
@@ -153,7 +154,7 @@ async def test_retry_cannot_reassign_job_if_original_agent_is_unregistered() -> 
 
 @pytest.mark.asyncio
 async def test_startup_rejects_pending_work_for_missing_agent_without_mutating_it() -> None:
-    store = MemoryPromptStore()
+    store = MockStore()
     pending = await store.create("legacy work", agent="missing-worker")
     runner = ControlledRunner()
     with pytest.raises(ConfigurationError, match="missing-worker"):

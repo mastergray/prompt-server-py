@@ -8,11 +8,12 @@ from contextlib import AsyncExitStack
 import pytest
 
 from prompt_server.server.config import ConfigurationError
-from prompt_server.storage.store import Job, JobError, JobStatus, MemoryPromptStore
+from prompt_server.storage.mock_store import MockStore
+from prompt_server.storage.store import Job, JobError, JobStatus
 from tests.support import ControlledRunner, local_client, make_server, submit, until_status, wait
 
 
-class RecordingStore(MemoryPromptStore):
+class RecordingStore(MockStore):
     """Record the operations that must stay inside the store lifetime."""
 
     def __init__(self, *, start_gate: asyncio.Event | None = None) -> None:

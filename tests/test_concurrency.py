@@ -10,7 +10,8 @@ import pytest
 
 from prompt_server.server.config import ConfigurationError, ServerSettings, load_settings
 from prompt_server import PromptOutputEvent
-from prompt_server.storage.store import JobError, JobStatus, MemoryPromptStore, StoreUnavailable
+from prompt_server.storage.mock_store import MockStore
+from prompt_server.storage.store import JobError, JobStatus, StoreUnavailable
 from tests.support import (
     TOKEN_ENV, ControlledRunner, failure, job_detail, local_client, make_server, submit,
     success, until_status, wait,
@@ -188,7 +189,7 @@ async def test_failed_terminal_write_pauses_new_claims_even_after_another_slot_f
     failure_seen, writable = asyncio.Event(), asyncio.Event()
     first_id: int
 
-    class FailingFinish(MemoryPromptStore):
+    class FailingFinish(MockStore):
         """Block one job's terminal writes while allowing other jobs to finish."""
 
         async def finish(
@@ -232,7 +233,7 @@ async def test_concurrent_shutdown_drains_one_attempt_and_interrupts_the_other()
     runner = ControlledRunner()
     drain = runner.script("finish on shutdown", result="finished")
     interrupt = runner.script("interrupt on shutdown")
-    store = MemoryPromptStore()
+    store = MockStore()
     async with AsyncExitStack() as stack:
         server = make_server(runner, settings=settings_for_two(grace_ms=200), store_factory=lambda: store)
         client = await stack.enter_async_context(local_client(server))

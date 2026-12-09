@@ -13,7 +13,7 @@ import pytest
 
 from prompt_server import JobResponse, JobsDependency, OutputSink, PromptRequest, create_server, serialize_job
 from prompt_server.server.config import load_settings
-from prompt_server.storage.store import MemoryPromptStore
+from prompt_server.storage.mock_store import MockStore
 from tests.support import TOKEN_ENV, job_detail, submit, wait
 from tests.test_config import config_file
 from tests.test_sse import Stream, local_server, subscribe
@@ -65,7 +65,7 @@ async def test_mock_json_profile_streams_and_saves_repeatable_output_without_a_c
     monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_process)
     monkeypatch.setattr(subprocess, "Popen", unexpected_process)
 
-    class ObservedStore(MemoryPromptStore):
+    class ObservedStore(MockStore):
         """Record chunks only after the real store accepts them."""
 
         def __init__(self) -> None:

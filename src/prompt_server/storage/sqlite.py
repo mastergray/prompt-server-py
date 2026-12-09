@@ -1,15 +1,17 @@
 """Durable PromptStore with short, guarded SQLite transactions."""
 
+# Defer evaluation of store and transaction annotations.
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable
-from datetime import UTC, datetime
-from pathlib import Path
-import sqlite3
-from types import TracebackType
-from typing import Self, TypeVar
+import asyncio  # Serialize database access and run blocking operations off the event loop.
+import sqlite3  # Open the database, execute transactions, and decode rows.
+from collections.abc import Callable  # Type the function executed inside a transaction.
+from datetime import UTC, datetime  # Store and restore UTC timestamps.
+from pathlib import Path  # Locate the SQLite database.
+from types import TracebackType  # Describe exceptions leaving the inspection context.
+from typing import Self, TypeVar  # Type the context return and the result of a transaction.
 
+# Implement the shared store contract, records, and transition errors.
 from .store import Job, JobError, JobFilters, JobOperationError, JobPage, JobStatus, PromptStore, StoreUnavailable
 
 _T = TypeVar("_T")
@@ -42,9 +44,13 @@ COMMIT;
 class SQLitePromptStore(PromptStore):
     """Open one connection per store and serialize access outside the event loop.
 
-    Entering the context opens the database without recovering jobs. Only the
-    server that owns dispatch should call recover_interrupted() at startup.
+    Queue startup opens and recovers the database. Entering the inspection
+    context only opens it, so reading stopped state does not recover jobs.
     """
+
+    ###############
+    # Constructor #
+    ###############
 
     def __init__(self, path: Path) -> None:
         """Save the database path without opening a connection yet."""
@@ -52,9 +58,11 @@ class SQLitePromptStore(PromptStore):
         self._connection: sqlite3.Connection | None = None
         self._lock = asyncio.Lock()
 
-    #############################################
-    # Connection lifecycle and startup recovery #
-    #############################################
+    ###########################
+    # Public Instance Methods #
+    ###########################
+
+    # Connection lifecycle and startup recovery
 
     async def __aenter__(self) -> Self:
         """Open the connection outside the event loop without recovering jobs."""
@@ -72,6 +80,19 @@ class SQLitePromptStore(PromptStore):
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None,
     ) -> None:
         """Close the connection after any current operation releases the lock."""
+        await self.close()
+
+    async def start(self) -> None:
+        """Open the queue's store and recover abandoned attempts before dispatch."""
+        await self.__aenter__()
+        try:
+            await self.recover_interrupted()
+        except BaseException:
+            await self.close()
+            raise
+
+    async def close(self) -> None:
+        """Close the connection without losing committed history."""
         async with self._lock:
             await _in_thread(self._close)
 
@@ -227,9 +248,9 @@ class SQLitePromptStore(PromptStore):
 
         return await self._run(retry, write=True)
 
-    ######################################
-    # Connection and transaction helpers #
-    ######################################
+    ############################
+    # Private Instance Methods #
+    ############################
 
     def _connect(self) -> None:
         """Open the database, configure WAL, and initialize the schema if needed."""
