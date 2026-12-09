@@ -107,7 +107,7 @@ module. Test FIFO reads, an open empty buffer, draining after close,
 and a waiting reader waking on close. Reuse the existing mock, live
 adapter, console, overflow, and SSE regression tests.
 
-## 3C. PromptQueue Structure and JobError Ownership
+## 3C. PromptQueue Structure and PromptJobError Ownership
 
 **Status** — Complete. The error factory tests landed in `c648dbf`
 before implementation. Local, Docker, live-runner, and downstream
@@ -118,9 +118,9 @@ Reorganize `prompt_queue.py` using the class member order from the
 Document the purpose of its imports, classes, and methods. Keep a shared
 private logger on `PromptQueue`.
 
-Put the named factories for standard saved job errors on `JobError`.
+Put the named factories for standard saved job errors on `PromptJobError`.
 Have `PromptQueue` choose a factory when an attempt fails and have live
-shutdown and SQLite recovery share `JobError.interrupted()`. Verify the
+shutdown and SQLite recovery share `PromptJobError.interrupted()`. Verify the
 factory values and reuse the existing failure, shutdown, recovery, and
 SSE tests. Preserve saved error codes and messages, logging behavior,
 and the queue, HTTP, and SSE contracts.
@@ -235,7 +235,7 @@ worker API and remove the separate wake-up worker and
 `_DispatchOnlyRunner`. Claim and invoke the job's assigned handler
 in the same slot, keeping the existing handler signature and custom
 agent registrations. Remove `_Outcome` from `prompt_queue.py` without
-adding a replacement class. Save the returned response or `JobError`
+adding a replacement class. Save the returned response or `PromptJobError`
 as the `PromptJob` terminal state. If a terminal write fails, retry
 that write with the same result without rerunning the prompt.
 
@@ -331,10 +331,12 @@ worker again even if it races with an empty check.
 
 ### 4.6. Manage job state through PromptJob
 
-**Status** — In progress. The job-operation tests landed first in
-`2540d18`. The current implementation still returns `PromptJob` from
-the store. Add tests for the revised record boundary, then requalify
-the milestone after implementing it.
+**Status** — Implemented and verified locally. Pending code review.
+Milestone 4.8 supersedes this design. This section records the 4.6 checkpoint.
+The job-operation tests landed in `2540d18`, and the record-boundary
+acceptance tests landed before implementation in `2e20cd1`. All 237
+Prompt Server tests passed, including Docker restarts and live Claude
+and Codex checks. All 210 offline RAG DB tests passed in a temporary copy.
 
 Move the job operations in `Jobs` onto `PromptJob` and retire
 `jobs/service.py`. Use `create`, `get`, and `list_jobs` for record
@@ -349,6 +351,11 @@ and memory. Add the static `PromptJob.from_record(record)` mapper. Use
 it for label-to-code conversion and construction without store I/O or
 scheduling. Have job operations return `PromptJob` objects or pages
 of jobs to the queue and routes, preserving the pagination boundary.
+Use the `PromptJob` prefix for job-facing errors, filters, and pages.
+The store applies filters, ordering, and page limits. Its filter type
+takes stable labels, and its page type carries records. The job-facing
+counterparts use integer status codes and carry mapped jobs. Keep HTTP
+cursors in the API and leave `limit` and `before_id` as explicit inputs.
 Local job edits must not change stored state. Keep the SSE feed on the
 committed-record boundary and document the return-type change for
 custom stores.
@@ -396,6 +403,50 @@ error round trips in both stores, and unchanged HTTP and SSE error
 labels. Verify the existing HTTP rejection statuses and that rejection
 does not mutate the job. Test `AGENT_NOT_REGISTERED` as both a saved
 attempt failure and a raised rejection.
+
+### 4.8. Put job persistence behind PromptJobManager
+
+**Status** — Manager and listing refactor implemented and verified locally.
+Moving subscription coordination into the manager is pending.
+Supersedes the job and record split from 4.6. Acceptance tests landed
+first in `250f60e`. Before the subscription follow-up, the offline suites
+passed with 226 Prompt Server
+tests and 210 downstream RAG DB tests. Docker and live-runner
+qualification were not repeated for this milestone.
+
+Construct one `PromptJobManager` per built server with the configured
+`PromptStore`. Keep the store private to the manager. Pass the manager
+to `PromptQueue` for lifecycle and job operations, and route SSE
+subscriptions through the job-facing interface. Keep `JobsDependency`
+for routes and preserve the queue's save-then-wake behavior.
+
+Move the subscriber registry, snapshot-and-subscribe coordination, and
+post-commit publication into `PromptJobManager`. Remove
+`ObservedPromptStore` and let the manager call the configured store
+directly. The store remains responsible for persistence and atomic
+transitions. Keep `PromptJobManagerEvent` as the subscription payload
+and leave the SSE wire format unchanged.
+
+Make `PromptJob` the single normalized data class returned by store
+adapters. Remove the separate `PromptStoreRecord` and record-to-job
+mapping step. Preserve persisted status labels, attempt fencing, and
+the HTTP and SSE response formats.
+
+Keep `PromptStoreFilters` as the single listing filter type and
+`PromptStorePage` as the single page type. The store filters, sorts,
+and paginates. The manager returns the page of `PromptJob` values with
+its next-page boundary intact. Remove `PromptJobFilters` and
+`PromptJobPage`. The route renders the data and encodes the HTTP cursor.
+
+Commit acceptance tests before implementation. Verify isolated
+manager/store binding across apps, lifecycle delegation and startup
+recovery, equivalent normalized data and detached reads from both
+stores, listing and cursor continuity, and rejection of stale attempt
+writes. Verify a racing commit appears in the SSE snapshot or the live
+feed, failed writes produce no event, and a slow or disconnected
+subscriber cannot delay runner output. Verify built-in and custom
+routes and the queue can use their job interfaces without direct
+store access. Document the Python interface changes for custom stores.
 
 Review and push the updated `rc.2` branch before merging into `main`. Once the
 candidate is accepted, merge it, update the release version on `main`,
