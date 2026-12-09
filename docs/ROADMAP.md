@@ -5,6 +5,9 @@ and [spec draft](spec-rc2.md). The proposed Agent Proc execution actor
 pulls from `PromptStore`, and HTTP updates the store directly. These
 documents do not change the shipped RC.1 contract.
 
+For the proposed follow-on, see the [direct composition roadmap](ROADMAP-rc3.md)
+and [spec draft](spec-rc3.md). That work is separate from RC.2.
+
 The [spec](spec.md) defines the server contract. This roadmap sets the implementation order and the checks that show each milestone is ready. Release versions are separate from milestone numbers.
 
 | Milestone | Build | Ready when |
